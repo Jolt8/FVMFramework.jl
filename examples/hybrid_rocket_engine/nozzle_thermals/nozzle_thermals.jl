@@ -88,7 +88,7 @@ system = (
     cad_data = cad_data,
     nozzle_throat_position = get_nozzle_throat_position(cad_data), #function defined in nozzle_stations_creator.jl
 
-    coolprop_fluid = "water",
+    coolprop_fluid = "ethanol",
 
     # Model Modes:
     use_frozen_cea_interps = true, #equilibrium overpredicts way too much, we're always going to use frozen cea interps from now on
@@ -97,6 +97,7 @@ system = (
     fully_developed_boiling_heat_flux_mode = :jens_lottes, #options are :jens_lottes or :thom
     use_curved_rough_friction_factor = true, 
     use_curved_smooth_friction_factor = true,
+    use_implicit_colebrook = false, #implicit colebrook is too expensive
 
     outlet_orifice_area_or_inlet_pressure_adjusted = :outlet_orifice_area, #options are :outlet_orifice_area and :coolant_inlet_pressure
     #:outlet_orifice_area: 
@@ -240,12 +241,13 @@ uncertainties = (
         worst_case = :high
     ),
     # Parameter Modifiers:
+    #low roughness is actually the worst case because it decreases the amount of heat flux we can get out of the same mass flux of coolant
     wall_equivalent_sand_grain_roughness_uncertainty = (
         low = 1.0,
         high = 5.0,
         nominal = 2.0,
         type = :parameter_modifier,
-        worst_case = :high
+        worst_case = :low
     ),
 )
 
@@ -260,7 +262,7 @@ properties = ComponentVector(
     #use 2.0mm because I'm sure the 0.5mm deviation won't make a difference and likely make it easier to manufacture
     #nevermind, I'm being told that 1.5mm is closer to the absolute maximum of what the wall thickness should be 
     #for regeneratively cooled nozzles, so we'll use that
-    min_wall_thickness = 1.5u"mm",
+    min_wall_thickness = 1.0u"mm",
 
     #JLC3DP cites it as 276 MPa for 6061 SLM aluminum, but at 200degC (about our operating temprerature),
     #it can go as low as 130 MPa, so we'll use that instead
@@ -271,10 +273,12 @@ properties = ComponentVector(
 
     wall_elastic_modulus = 69.5u"GPa",
     wall_poissons_ratio = 0.33,
-    wall_roughness = 8.0u"μm",
+    wall_roughness = 30.0u"μm", #typically around 10-50 μm for SLM printed aluminum
     wall_equivalent_sand_grain_roughness = 0.0u"m",
 
-    number_of_ribs = 1, 
+    #we can set this to be zero to disable ribs!
+    #I checked and it is consistent with the code right now
+    number_of_ribs = 0, 
     #we're not actually going to adjust the number of ribs, but I just put it in some places just 
     #so I know where having more than one rib modifies the geometry functions
 
@@ -309,6 +313,9 @@ properties = ComponentVector(
     parallel_width_between_channel_walls = 0.0u"m", # updated based on parallel_width_between_channel_walls_to_channel_width_ratio
     rib_height = 0.0u"m", # updated based on rib_height_fraction_of_channel_height
     rib_width = 0.0u"m", # updated based on rib_top_width_to_hot_wall_width_ratio
+
+    coolant_side_wall_surface_temperature = 0.0u"K",
+    nucleate_boiling_onset_wall_temperature = 0.0u"K",
 )
 
 Revise.includet(joinpath(@__DIR__, "variable_methods/uncertainties/uncertainty_helper_functions.jl"))
@@ -320,7 +327,7 @@ Revise.includet(joinpath(@__DIR__, "variable_methods/margins/margin_helper_funct
 #all margins will have a margin.desired and a margin.found
 margins = (
     wall_thermal_stress_margin = (
-        desired = 1.5,
+        desired = 1.0,
         type = :sized_to,
     ),
     wall_pressure_stress_margin = (
@@ -372,16 +379,18 @@ In general, at a given radius you can choose any two of
         - φ is unintuitive, so we're not going to use it
 =#
 
+#I feel like some better parameters would be total flow area, aspect ratio, and number of channels
+#Although, with that we can't set the channel width to not go below the min manufacturing wall thickness (1.5 mm)
 optimized_parameters = (
-    channel_width_parallel_to_nozzle = (
+    channel_width_along_hot_wall = (
         min = 0.5u"mm",
         max = 3.0u"mm",
-        guess = 1.0u"mm",
+        guess = 1.0u"mm"
     ),
     channel_height_perpendicular_to_nozzle = (
         min = 2.0u"mm",
         max = 10.0u"mm",
-        guess = 5.0u"mm",
+        guess = 1.75u"mm",
     ),
     rib_height_fraction_of_channel_height = (
         min = 0.25,
@@ -391,22 +400,30 @@ optimized_parameters = (
     #represents the percentage of the wall along the width of the nozzle the tops of the ribs take up 
     #this determines rib width
     rib_top_width_to_hot_wall_width_ratio = (
-        min = 0.4, 
+        min = 0.4,
         max = 0.6,
         guess = 0.5,
     ),
     #typically around 0.5 to 1.0 times the channel width (usually chosen as 1.0)
     #holy variable length batman! :)
-    #This represents the ratio between the solid wall separating two adjacent channels from other channels
+    #This represents the ratio between the solid wall separating two adjacent channels and the channel_width_along_hot_wall
+    #=
     parallel_width_between_channel_walls_to_channel_width_ratio = (
         min = 0.5,
         max = 1.0,
         guess = 1.0
     ),
+    =#
+    #Since we have a minimum wall thickness, we should probably just fix this directly
+    parallel_width_between_channel_walls = (
+        min = 0.5u"mm", #0.5mm is pushing it, 1.0mm is probably ideal
+        max = 5.0u"mm",
+        guess = 1.0u"mm",
+    ),
     number_of_channels = (
         min = 1,
         max = 30,
-        guess = 10
+        guess = 5
     ),
 )
 
@@ -414,13 +431,13 @@ optimized_parameters = (
 coolant_inlet_pressure_optimized_property = (
     min = 50.0u"bar",
     max = 175.0u"bar",
-    guess = 117.0u"bar",
+    guess = 50.0u"bar",
 )
 
 coolant_mass_flow_optimized_property = (
     min = 0.05u"kg/s",
     max = 0.2u"kg/s",
-    guess = 0.1u"kg/s"
+    guess = 0.085u"kg/s"
 )
 
 outlet_orifice_area_optimized_property = (
@@ -455,13 +472,12 @@ Revise.includet(joinpath(@__DIR__, "variable_methods/optimized_parameters/optimi
 properties = add_optimized_parameters_to_properties(properties, optimized_parameters)
 
 function update_properties!(
-    p, system, coolant_temperature, coolant_pressure,
-    gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature
+    p, system, coolant_temperature, coolant_pressure
 )
     p.rib_height = p.rib_height_fraction_of_channel_height * p.channel_height_perpendicular_to_nozzle
-    p.rib_width = p.rib_top_width_to_hot_wall_width_ratio * p.channel_width_parallel_to_nozzle
+    p.rib_width = p.rib_top_width_to_hot_wall_width_ratio * p.channel_width_along_hot_wall
 
-    p.parallel_width_between_channel_walls = p.parallel_width_between_channel_walls_to_channel_width_ratio * p.channel_width_parallel_to_nozzle
+    #p.parallel_width_between_channel_walls = p.parallel_width_between_channel_walls_to_channel_width_ratio * p.channel_width_along_hot_wall
 
     p.wall_equivalent_sand_grain_roughness = p.wall_equivalent_sand_grain_roughness_uncertainty * p.wall_roughness
 
@@ -482,6 +498,8 @@ function get_station_area_to_throat_area_based_on_mach_number(
     p, system,
     nozzle_station
 )
+    #@show mach_number
+
     stripped_pressure = ustrip(p.chamber_pressure |> u"Pa")
 
     cea_inputs = (
@@ -506,7 +524,7 @@ function get_station_area_to_throat_area_based_on_mach_number(
     return nozzle_station.middle_diameter - guessed_station_diameter
 end
 
-function get_bartz_heat_transfer_coefficient(p, system, nozzle_station, gas_side_wall_surface_temperature)
+function update_system_bartz_heat_transfer_coefficient!(p, system, nozzle_station, gas_side_wall_surface_temperature)
     cad_data = system.cad_data
 
     stripped_pressure = ustrip(p.chamber_pressure |> u"Pa")
@@ -525,12 +543,12 @@ function get_bartz_heat_transfer_coefficient(p, system, nozzle_station, gas_side
         bounds = (1.0, 20.0)
     end
 
-    mach_number = find_zero(mach_number -> get_station_area_to_throat_area_based_on_mach_number(mach_number, p, system, nozzle_station), bounds)
+    mach_number = find_zero(mach_number -> get_station_area_to_throat_area_based_on_mach_number(mach_number, p, system, nozzle_station), bounds, xatol = 0.0001)
 
     #standard assumption that the non_ideal_stagnation_temperature is roughly equal to p.combustion_efficiency^2 * ideal_stagnation_temperature 
     gas_stagnation_temperature = p.combustion_efficiency^2 * system.chamber_T_comb_interp(cea_inputs...; cea_kwargs...) * u"K"
     
-    gas_prandtl = system.chamber_prandtl_interp(cea_inputs...; cea_kwargs...)
+    gas_prandtl = ustrip(NoUnits, system.chamber_prandtl_interp(cea_inputs...; cea_kwargs...))
     gas_gamma = system.chamber_gamma_interp(cea_inputs...; cea_kwargs...)
 
     gas_temperature = gas_stagnation_temperature / (1 + ((gas_gamma - 1) / 2) * mach_number^2)
@@ -579,23 +597,33 @@ function get_bartz_heat_transfer_coefficient(p, system, nozzle_station, gas_side
 
     heat_transfer_wattage_into_nozzle_walls = gas_side_convective_heat_transfer_coefficient * (adiabatic_gas_at_wall_temperature - gas_side_wall_surface_temperature) * nozzle_station.wall_area
 
-    returned_values = ComponentVector(
-        wall_area = nozzle_station.wall_area,
-        heat_transfer_wattage_into_nozzle_walls = heat_transfer_wattage_into_nozzle_walls,
-        heat_flux_into_nozzle_walls = heat_flux_into_nozzle_walls,
-        gas_side_convective_heat_transfer_coefficient = gas_side_convective_heat_transfer_coefficient,
 
-        mach_number = mach_number,
-        adiabatic_gas_at_wall_temperature = adiabatic_gas_at_wall_temperature,
-        gas_temperature = gas_temperature,
-        gas_stagnation_temperature = gas_stagnation_temperature, #we'll reuse this in the radiative heat flux function
-        boundary_layer_correction_factor = boundary_layer_correction_factor,
-        
-        gas_static_pressure = gas_static_pressure,
-    )
+    system.nozzle_heat_transfer_values.wall_area = nozzle_station.wall_area
+    system.nozzle_heat_transfer_values.heat_transfer_wattage_into_nozzle_walls = heat_transfer_wattage_into_nozzle_walls
+    system.nozzle_heat_transfer_values.heat_flux_into_nozzle_walls = heat_flux_into_nozzle_walls
+    system.nozzle_heat_transfer_values.gas_side_convective_heat_transfer_coefficient = gas_side_convective_heat_transfer_coefficient
+    system.nozzle_heat_transfer_values.mach_number = mach_number
+    system.nozzle_heat_transfer_values.adiabatic_gas_at_wall_temperature = adiabatic_gas_at_wall_temperature
+    system.nozzle_heat_transfer_values.gas_temperature = gas_temperature
+    system.nozzle_heat_transfer_values.gas_stagnation_temperature = gas_stagnation_temperature #we'll reuse this in the radiative heat flux function
+    system.nozzle_heat_transfer_values.boundary_layer_correction_factor = boundary_layer_correction_factor
+    system.nozzle_heat_transfer_values.gas_static_pressure = gas_static_pressure
 
-    return returned_values
+    return nothing
 end
+
+system = merge(system, (nozzle_heat_transfer_values = ComponentVector(
+    wall_area = 0.0 * u"m^2",
+    heat_transfer_wattage_into_nozzle_walls = 0.0 * u"W",
+    heat_flux_into_nozzle_walls = 0.0 * u"W/m^2",
+    gas_side_convective_heat_transfer_coefficient = 0.0 * u"W/(m^2*K)",
+    mach_number = 0.0,
+    adiabatic_gas_at_wall_temperature = 0.0 * u"K",
+    gas_temperature = 0.0 * u"K",
+    gas_stagnation_temperature = 0.0 * u"K",
+    boundary_layer_correction_factor = 0.0,
+    gas_static_pressure = 0.0 * u"Pa",
+),));
 
 function get_nozzle_radiative_heat_transfer(p, system, nozzle_station, gas_side_wall_surface_temperature, gas_stagnation_temperature)
     stefan_boltzman_constant = 5.670374419e-8 * u"W/(m^2*K^4)"
@@ -613,13 +641,13 @@ function get_nozzle_radiative_heat_transfer(p, system, nozzle_station, gas_side_
 end
 
 function get_overall_gas_side_heat_transfer(p, system, nozzle_station, gas_side_wall_surface_temperature)
-    bartz_correlation_returned_values = get_bartz_heat_transfer_coefficient(p, system, nozzle_station, gas_side_wall_surface_temperature)
+    update_system_bartz_heat_transfer_coefficient!(p, system, nozzle_station, gas_side_wall_surface_temperature)
     
-    radiative_heat_transfer = get_nozzle_radiative_heat_transfer(p, system, nozzle_station, gas_side_wall_surface_temperature, bartz_correlation_returned_values.gas_stagnation_temperature)
+    radiative_heat_transfer = get_nozzle_radiative_heat_transfer(p, system, nozzle_station, gas_side_wall_surface_temperature, system.nozzle_heat_transfer_values.gas_stagnation_temperature)
 
-    overall_heat_transfer = bartz_correlation_returned_values.heat_transfer_wattage_into_nozzle_walls + radiative_heat_transfer
+    overall_heat_transfer = system.nozzle_heat_transfer_values.heat_transfer_wattage_into_nozzle_walls + radiative_heat_transfer
 
-    return overall_heat_transfer, bartz_correlation_returned_values
+    return overall_heat_transfer
 end
 
 function get_aluminum_6061_SLM_yield_strength_vs_temp_interp()
@@ -645,22 +673,20 @@ system = merge(system, (wall_yield_strength_at_temp_interp = get_aluminum_6061_S
 
 function get_min_wall_thickness_due_to_hot_wall_pressure_stress(
     p, system, 
-    gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature, 
-    coolant_pressure, bartz_correlation_returned_values
+    gas_side_wall_surface_temperature,
+    coolant_pressure
 )
-    gas_static_pressure = bartz_correlation_returned_values.gas_static_pressure
+    gas_static_pressure = system.nozzle_heat_transfer_values.gas_static_pressure
 
-    @show p.hot_wall_pressure_stress_uncertainty
-    @show abs(coolant_pressure - gas_static_pressure)
-    @show p.channel_width_parallel_to_nozzle^2
-    @show p.wall_pressure_stress_margin.desired
-    @show p.wall_yield_strength
-
-    temperature_to_evaluate_at = (gas_side_wall_surface_temperature + coolant_side_wall_surface_temperature) / 2
+    #Since we do not know the coolant_side_wall_surface_temperature beforehand, we're just going to use the gas_side_wall_surface_temperature
+    #temperature_to_evaluate_at = (gas_side_wall_surface_temperature + coolant_side_wall_surface_temperature) / 2
+    #This is pretty conservative
+    #TODO: really check up on this
+    temperature_to_evaluate_at = gas_side_wall_surface_temperature
     wall_yield_strength = system.wall_yield_strength_at_temp_interp(ustrip(u"K", temperature_to_evaluate_at)) * u"Pa"
 
     min_wall_thickness_due_to_pressure_stress = sqrt(
-        p.hot_wall_pressure_stress_uncertainty * (abs(coolant_pressure - gas_static_pressure) * p.channel_width_parallel_to_nozzle^2) * p.wall_pressure_stress_margin.desired / 
+        p.hot_wall_pressure_stress_uncertainty * (abs(coolant_pressure - gas_static_pressure) * p.channel_width_along_hot_wall^2) * p.wall_pressure_stress_margin.desired / 
         (2 * wall_yield_strength)
     )
     
@@ -669,12 +695,12 @@ end
 
 function get_wall_pressure_stress(
     p, system, 
-    coolant_pressure, bartz_correlation_returned_values
+    coolant_pressure
 )
-    gas_static_pressure = bartz_correlation_returned_values.gas_static_pressure
+    gas_static_pressure = system.nozzle_heat_transfer_values.gas_static_pressure
 
     wall_pressure_stress = p.hot_wall_pressure_stress_uncertainty * 
-        ((coolant_pressure - gas_static_pressure) * p.channel_width_parallel_to_nozzle^2) * 
+        ((coolant_pressure - gas_static_pressure) * p.channel_width_along_hot_wall^2) * 
         p.wall_pressure_stress_margin.desired / (2 * p.wall_thickness^2)
     
     return wall_pressure_stress
@@ -682,10 +708,9 @@ end
 
 function get_max_wall_thickness_due_to_hot_wall_thermal_stress(
     p, system, 
-    gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature, 
-    bartz_correlation_returned_values
+    gas_side_wall_surface_temperature
 )
-    surface_heat_flux = bartz_correlation_returned_values.heat_flux_into_nozzle_walls
+    surface_heat_flux = system.nozzle_heat_transfer_values.heat_flux_into_nozzle_walls
 
     temperature_to_evaluate_at = gas_side_wall_surface_temperature
     wall_yield_strength = system.wall_yield_strength_at_temp_interp(ustrip(u"K", temperature_to_evaluate_at)) * u"Pa"
@@ -702,10 +727,9 @@ function get_max_wall_thickness_due_to_hot_wall_thermal_stress(
 end
 
 function get_wall_thermal_stress(
-    p, system, 
-    bartz_correlation_returned_values
+    p, system
 )
-    surface_heat_flux = bartz_correlation_returned_values.heat_flux_into_nozzle_walls
+    surface_heat_flux = system.nozzle_heat_transfer_values.heat_flux_into_nozzle_walls
     
     wall_thermal_stress = (
         (p.wall_elastic_modulus * p.wall_coefficient_of_thermal_expansion * surface_heat_flux * p.wall_thickness * p.hot_wall_thermal_stress_uncertainty) / 
@@ -718,17 +742,17 @@ end
 
 function update_min_wall_thickness!(
     p, system,
-    gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature, 
-    coolant_pressure, bartz_correlation_returned_values
+    gas_side_wall_surface_temperature, 
+    coolant_pressure
 )
-    pressure_stress_min_wall_thickness = get_min_wall_thickness_due_to_hot_wall_pressure_stress(p, system, gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature, coolant_pressure, bartz_correlation_returned_values)
+    pressure_stress_min_wall_thickness = get_min_wall_thickness_due_to_hot_wall_pressure_stress(p, system, gas_side_wall_surface_temperature, coolant_pressure)
 
-    thermal_stress_max_wall_thickness = get_max_wall_thickness_due_to_hot_wall_thermal_stress(p, system, gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature, bartz_correlation_returned_values)
+    thermal_stress_max_wall_thickness = get_max_wall_thickness_due_to_hot_wall_thermal_stress(p, system, gas_side_wall_surface_temperature)
 
     manufacturing_limits_min_wall_thickness = p.min_wall_thickness
 
-    #min_wall_thickness = max(pressure_stress_min_wall_thickness, manufacturing_limits_min_wall_thickness)
-    min_wall_thickness = pressure_stress_min_wall_thickness
+    min_wall_thickness = max(pressure_stress_min_wall_thickness, manufacturing_limits_min_wall_thickness)
+    #min_wall_thickness = pressure_stress_min_wall_thickness
 
     #=
     if min_wall_thickness > thermal_stress_max_wall_thickness
@@ -770,14 +794,14 @@ end
 #SUMMARY OF HELIX GEOMETRY:
 #=
 thermal_hydraulic_diameter vs hydraulic_diameter
-    - thermal_hydraulic_diameter omits the top wall (channel_width_parallel_to_nozzle)
+    - thermal_hydraulic_diameter omits the top wall (channel_width_along_hot_wall)
     - hydraulic_diameter includes it
 =#
 
 function get_channel_wetted_perimeter(p, system)
-    cold_wall_perimeter = p.channel_width_parallel_to_nozzle #this is the only line that's different from heated perimeter
+    cold_wall_perimeter = p.channel_width_along_hot_wall #this is the only line that's different from heated perimeter
 
-    prime_hot_wall_perimeter = p.channel_width_parallel_to_nozzle - p.number_of_ribs * p.rib_width
+    prime_hot_wall_perimeter = p.channel_width_along_hot_wall - p.number_of_ribs * p.rib_width
 
     rib_perimeter = p.number_of_ribs * (2 * p.rib_height + p.rib_width)
 
@@ -787,7 +811,7 @@ function get_channel_wetted_perimeter(p, system)
 end
 
 function get_channel_heated_perimeter(p, system)
-    prime_hot_wall_perimeter = p.channel_width_parallel_to_nozzle - p.number_of_ribs * p.rib_width
+    prime_hot_wall_perimeter = p.channel_width_along_hot_wall - p.number_of_ribs * p.rib_width
 
     rib_perimeter = p.number_of_ribs * (2 * p.rib_height + p.rib_width)
 
@@ -797,7 +821,7 @@ function get_channel_heated_perimeter(p, system)
 end
 
 function get_single_channel_area(p, system)
-    channel_area = p.channel_width_parallel_to_nozzle * p.channel_height_perpendicular_to_nozzle - (p.number_of_ribs * p.rib_height * p.rib_width)
+    channel_area = p.channel_width_along_hot_wall * p.channel_height_perpendicular_to_nozzle - (p.number_of_ribs * p.rib_height * p.rib_width)
     
     return channel_area
 end
@@ -821,7 +845,7 @@ end
 function get_helical_station(
     p, system, nozzle_station, coolant_temperature, coolant_pressure
 )
-    pitch = p.channel_width_parallel_to_nozzle + p.parallel_width_between_channel_walls
+    pitch = p.channel_width_along_hot_wall + p.parallel_width_between_channel_walls
 
     channel_centerline_radius = nozzle_station.middle_diameter / 2 + p.wall_thickness + p.channel_height_perpendicular_to_nozzle / 2
 
@@ -879,7 +903,7 @@ function _gnielinski_nusselt_number(
     friction_factor,
     p, system, nozzle_station, helical_station
 )
-    prandtl_number = p.coolant_dynamic_viscosity * p.coolant_cp / p.coolant_thermal_conductivity #represents prandtl number for the bulk fluid
+    prandtl_number = ustrip(NoUnits, p.coolant_dynamic_viscosity * p.coolant_cp / p.coolant_thermal_conductivity) #represents prandtl number for the bulk fluid
 
     nusselt_number = (
         ((friction_factor / 8) * (helical_station.coolant_reynolds_number - 1000) * prandtl_number) /
@@ -903,7 +927,7 @@ function gnielinski_nusselt_number_with_norris_correction(
     rough_friction_factor, smooth_friction_factor,
     p, system, nozzle_station, helical_station
 )
-    prandtl_number = p.coolant_dynamic_viscosity * p.coolant_cp / p.coolant_thermal_conductivity
+    prandtl_number = ustrip(NoUnits, p.coolant_dynamic_viscosity * p.coolant_cp / p.coolant_thermal_conductivity)
 
     scaling_exponent = 0.68 * prandtl_number^0.215
 
@@ -923,7 +947,7 @@ Revise.includet(joinpath(@__DIR__, "friction_factors.jl"))
 
 function get_forced_convection_coolant_side_heat_flux(
     p, system, nozzle_station, helical_station,
-    gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature,
+    coolant_side_wall_surface_temperature,
     coolant_temperature, coolant_pressure,
 )
     rough_friction_factor = 0.0
@@ -934,9 +958,15 @@ function get_forced_convection_coolant_side_heat_flux(
             p, system, nozzle_station, helical_station
         )
     else
-        rough_friction_factor = get_colebrook_rough_straight_friction_factor(
-            p, system, nozzle_station, helical_station
-        )
+        if system.use_implicit_colebrook == true
+            rough_friction_factor = get_colebrook_implicit_rough_straight_friction_factor(
+                p, system, nozzle_station, helical_station
+            )
+        else
+            rough_friction_factor = get_haaland_explicit_rough_straight_friction_factor(
+                p, system, nozzle_station, helical_station
+            )
+        end
     end
 
     p.rough_friction_factor = rough_friction_factor #cache the rough friction factor for later
@@ -966,9 +996,10 @@ function get_forced_convection_coolant_side_heat_flux(
     heat_transfer_coefficient = (nusselt_number * p.coolant_thermal_conductivity) / helical_station.hydraulic_diameter
 
     if coolant_side_wall_surface_temperature < p.coolant_saturation_temperature - 0.01u"K" #coolprop can be unreliable close to the saturation line
-        coolant_side_wall_temperature_cp = PropsSI("Cpmass", "T", ustrip(u"K", coolant_side_wall_surface_temperature), "P", ustrip(u"Pa", coolant_pressure), system.coolprop_fluid)
-        coolant_side_wall_temperature_dynamic_viscosity = PropsSI("viscosity", "T", ustrip(u"K", coolant_side_wall_surface_temperature), "P", ustrip(u"Pa", coolant_pressure), system.coolprop_fluid)
-        coolant_side_wall_temperature_thermal_conductivity = PropsSI("conductivity", "T", ustrip(u"K", coolant_side_wall_surface_temperature), "P", ustrip(u"Pa", coolant_pressure), system.coolprop_fluid)
+        temperature_to_evaluate_at = max(coolant_side_wall_surface_temperature, coolant_temperature)
+        coolant_side_wall_temperature_cp = PropsSI("Cpmass", "T", ustrip(u"K", temperature_to_evaluate_at), "P", ustrip(u"Pa", coolant_pressure), system.coolprop_fluid)
+        coolant_side_wall_temperature_dynamic_viscosity = PropsSI("viscosity", "T", ustrip(u"K", temperature_to_evaluate_at), "P", ustrip(u"Pa", coolant_pressure), system.coolprop_fluid)
+        coolant_side_wall_temperature_thermal_conductivity = PropsSI("conductivity", "T", ustrip(u"K", temperature_to_evaluate_at), "P", ustrip(u"Pa", coolant_pressure), system.coolprop_fluid)
     else
         coolant_side_wall_temperature_cp = PropsSI("Cpmass", "P", ustrip(u"Pa", coolant_pressure), "Q", 0, system.coolprop_fluid)
         coolant_side_wall_temperature_dynamic_viscosity = PropsSI("viscosity", "P", ustrip(u"Pa", coolant_pressure), "Q", 0, system.coolprop_fluid)
@@ -979,7 +1010,7 @@ function get_forced_convection_coolant_side_heat_flux(
 
     # Gnielinkski's correction for a heated liquid
     if system.forced_convection_mode == :gnielinski_norris || system.forced_convection_mode == :gnielinski_rough_pipe
-        heat_transfer_coefficient *= (p.coolant_prandtl_number / coolant_side_wall_temperature_prandtl_number)^0.11
+        heat_transfer_coefficient *= (ustrip(NoUnits, p.coolant_prandtl_number / coolant_side_wall_temperature_prandtl_number))^0.11
     end
 
     heat_transfer_coefficient *= p.coolant_channels_heat_transfer_curvature_modifier 
@@ -993,17 +1024,16 @@ end
 # Onset of nucleate boiling crelations START:
 function bergles_rohsenow_onset_of_nucleate_boiling_heat_flux(
     p, system, nozzle_station, helical_station,
-    gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature,
+    coolant_side_wall_surface_temperature,
     coolant_temperature, coolant_pressure
 )
-    T_sat = PropsSI("T", "P", ustrip(u"Pa", coolant_pressure), "Q", 0, system.coolprop_fluid)
-
+    saturation_temperature = ustrip(u"K", p.coolant_saturation_temperature)
     local_wall_surface_temperature = ustrip(u"K", coolant_side_wall_surface_temperature)
 
     local_coolant_pressure = ustrip(u"bar", coolant_pressure)
 
-    if (local_wall_surface_temperature - T_sat) >= 0 
-        onset_nucleate_boiling_heat_flux = 1082 * local_coolant_pressure^1.156 * (1.8 * (local_wall_surface_temperature - T_sat))^(2.16 / (local_coolant_pressure^0.0234)) * u"W/m^2"
+    if (local_wall_surface_temperature - saturation_temperature) >= 0 
+        onset_nucleate_boiling_heat_flux = 1082 * local_coolant_pressure^1.156 * (1.8 * (local_wall_surface_temperature - saturation_temperature))^(2.16 / (local_coolant_pressure^0.0234)) * u"W/m^2"
     else
         return 0.0u"W/m^2"
     end
@@ -1015,13 +1045,12 @@ end
 
 function get_onset_boiling_heat_flux(
     p, system, nozzle_station, helical_station,
-    gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature,
+    coolant_side_wall_surface_temperature,
     coolant_temperature, coolant_pressure
 )
-    
     onset_nucleate_boiling_heat_flux = bergles_rohsenow_onset_of_nucleate_boiling_heat_flux(
         p, system, nozzle_station, helical_station,
-        gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature,
+        coolant_side_wall_surface_temperature,
         coolant_temperature, coolant_pressure
     )
 
@@ -1032,10 +1061,10 @@ end
 # Fully developed boiling heat transfer correlations START:
 function jens_lottes_fully_developed_boiling_heat_flux(
     p, system, nozzle_station, helical_station,
-    gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature,
+    wall_temperature,
     coolant_temperature, coolant_pressure
 )
-    heat_flux_in_mw_per_m2 = ((ustrip(u"K", coolant_side_wall_surface_temperature) - ustrip(u"K", p.coolant_saturation_temperature)) / 25)^4 * exp(4*ustrip(u"bar", coolant_pressure)/62) * u"MW/m^2"
+    heat_flux_in_mw_per_m2 = ((ustrip(u"K", wall_temperature) - ustrip(u"K", p.coolant_saturation_temperature)) / 25)^4 * exp(4*ustrip(u"bar", coolant_pressure)/62) * u"MW/m^2"
 
     fully_developed_boiling_heat_flux = heat_flux_in_mw_per_m2 |> u"W/m^2"
 
@@ -1046,10 +1075,10 @@ end
 
 function thom_fully_developed_boiling_heat_flux(
     p, system, nozzle_station, helical_station,
-    gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature,
+    wall_temperature,
     coolant_temperature, coolant_pressure
 )
-    heat_flux_in_mw_per_m2 = ((ustrip(u"K", coolant_side_wall_surface_temperature) - ustrip(u"K", p.coolant_saturation_temperature)) / 22.65)^2 * exp(2*ustrip(u"bar", coolant_pressure)/87) * u"MW/m^2"
+    heat_flux_in_mw_per_m2 = ((ustrip(u"K", wall_temperature) - ustrip(u"K", p.coolant_saturation_temperature)) / 22.65)^2 * exp(2*ustrip(u"bar", coolant_pressure)/87) * u"MW/m^2"
 
     fully_developed_boiling_heat_flux = heat_flux_in_mw_per_m2 |> u"W/m^2"
 
@@ -1060,19 +1089,19 @@ end
 
 function get_fully_developed_boiling_heat_flux(
     p, system, nozzle_station, helical_station,
-    gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature,
+    wall_temperature,
     coolant_temperature, coolant_pressure
 )
     if system.fully_developed_boiling_heat_flux_mode == :jens_lottes
         fully_developed_boiling_heat_flux = jens_lottes_fully_developed_boiling_heat_flux(
             p, system, nozzle_station, helical_station,
-            gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature,
+            wall_temperature,
             coolant_temperature, coolant_pressure
         )
     elseif system.fully_developed_boiling_heat_flux_mode == :thom
         fully_developed_boiling_heat_flux = thom_fully_developed_boiling_heat_flux(
             p, system, nozzle_station, helical_station,
-            gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature,
+            wall_temperature,
             coolant_temperature, coolant_pressure
         )
     end
@@ -1084,7 +1113,6 @@ end
 # Critical heat flux correlations START:
 function get_critical_heat_flux_hall_mudawar_2000(
     p, system, nozzle_station, helical_station,
-    gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature,
     coolant_temperature, coolant_pressure
 )
     #Valid for:
@@ -1110,6 +1138,8 @@ function get_critical_heat_flux_hall_mudawar_2000(
     
     boiling_number_at_critical_heat_flux = C1 * weber_number^C2 * (liquid_rho / vapor_rho)^C3 * (1 - C4 * (liquid_rho / vapor_rho)^C5 * local_thermodynamic_equilibrium_quality)
 
+    boiling_number_at_critical_heat_flux = ustrip(boiling_number_at_critical_heat_flux)
+
     critical_heat_flux = boiling_number_at_critical_heat_flux * mass_flux * p.latent_heat_of_vaporization_at_pressure
 
     return critical_heat_flux
@@ -1118,19 +1148,19 @@ end
 function _nucleate_boiling_onset_wall_temperature(
     onset_wall_temperature,
     p, system, nozzle_station, helical_station,
-    gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature,
     coolant_temperature, coolant_pressure
 )
+    #@show onset_wall_temperature
     #We need to know the wall temperature where the nucleate boiling heat flux equals the forced convection heat flux
     forced_convection_heat_flux = get_forced_convection_coolant_side_heat_flux(
         p, system, nozzle_station, helical_station,
-        gas_side_wall_surface_temperature, onset_wall_temperature,
+        onset_wall_temperature,
         coolant_temperature, coolant_pressure
     )
 
     onset_boiling_heat_flux = get_onset_boiling_heat_flux(
         p, system, nozzle_station, helical_station,
-        gas_side_wall_surface_temperature, onset_wall_temperature,
+        onset_wall_temperature,
         coolant_temperature, coolant_pressure
     )
 
@@ -1139,20 +1169,18 @@ end
 
 function find_nucleate_boiling_onset_wall_temperature(
     p, system, nozzle_station, helical_station,
-    gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature,
     coolant_temperature, coolant_pressure
 )
-    
     #We need to find the wall temperature where the nucleate boiling heat flux equals the forced convection heat flux
 
     nucleate_boiling_onset_wall_temperature = find_zero(onset_wall_temperature -> 
         _nucleate_boiling_onset_wall_temperature(
             onset_wall_temperature,
             p, system, nozzle_station, helical_station,
-            gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature,
             coolant_temperature, coolant_pressure
         ), 
-        (p.coolant_saturation_temperature, p.coolant_saturation_temperature + 50.0u"K")
+        (p.coolant_saturation_temperature, p.coolant_saturation_temperature + 50.0u"K"),
+        xatol = 0.1u"K"
     )
     
     return nucleate_boiling_onset_wall_temperature
@@ -1160,51 +1188,45 @@ end
 
 function get_overall_coolant_side_heat_flux(
     p, system, nozzle_station, helical_station,
-    gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature,
     coolant_temperature, coolant_pressure
 )
     forced_convection_heat_flux = get_forced_convection_coolant_side_heat_flux(
         p, system, nozzle_station, helical_station,
-        gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature,
+        p.coolant_side_wall_surface_temperature,
         coolant_temperature, coolant_pressure
     )
 
-    nucleate_boiling_onset_wall_temperature = find_nucleate_boiling_onset_wall_temperature(
-        p, system, nozzle_station, helical_station,
-        gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature,
-        coolant_temperature, coolant_pressure
-    )
-
+    #=
     onset_nucleate_boiling_heat_flux = bergles_rohsenow_onset_of_nucleate_boiling_heat_flux(
         p, system, nozzle_station, helical_station,
-        gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature,
+        p.coolant_side_wall_surface_temperature,
         coolant_temperature, coolant_pressure
     )
+    =#
 
     fully_developed_boiling_heat_flux = get_fully_developed_boiling_heat_flux(
         p, system, nozzle_station, helical_station,
-        gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature,
+        p.coolant_side_wall_surface_temperature,
         coolant_temperature, coolant_pressure
     )
 
     fully_developed_boiling_heat_flux_evaluated_at_onset_temperature = get_fully_developed_boiling_heat_flux(
         p, system, nozzle_station, helical_station,
-        gas_side_wall_surface_temperature, nucleate_boiling_onset_wall_temperature,
+        p.nucleate_boiling_onset_wall_temperature,
         coolant_temperature, coolant_pressure
     )
 
-    if coolant_side_wall_surface_temperature < nucleate_boiling_onset_wall_temperature
+    if p.coolant_side_wall_surface_temperature < p.nucleate_boiling_onset_wall_temperature
         return forced_convection_heat_flux
     else
         boiling_heat_flux = forced_convection_heat_flux * (
             1 + ((fully_developed_boiling_heat_flux / forced_convection_heat_flux) * 
                 (1 - (fully_developed_boiling_heat_flux_evaluated_at_onset_temperature / fully_developed_boiling_heat_flux))
             )^2
-        )^0.5
+        )^(1//2)
 
         critical_heat_flux = get_critical_heat_flux_hall_mudawar_2000(
             p, system, nozzle_station, helical_station,
-            gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature,
             coolant_temperature, coolant_pressure
         )
 
@@ -1214,13 +1236,12 @@ function get_overall_coolant_side_heat_flux(
     end
 end
 
-
 function _straight_fin_efficiency(coolant_side_heat_transfer_coefficient, fin_thickness, fin_length, p)
     # Only takes into account rib thickness if fin_length is set to find_length + 1/2 * fin_thickness
 
     fin_parameter = sqrt((2 * abs(coolant_side_heat_transfer_coefficient)) / (p.wall_thermal_conductivity * fin_thickness)) #units of 1/m
 
-    mL = ustrip(fin_parameter * fin_length)
+    mL = uconvert(NoUnits, fin_parameter * fin_length)
 
     if mL == 0
         return 1.0
@@ -1233,7 +1254,7 @@ end
 
 function get_channel_effective_perimeter(p, system, coolant_side_heat_transfer_coefficient)
     #Notice that we subdivide the problem into 3 parts (prime hot wall, ribs, and land perpendicular walls)
-    prime_hot_wall_perimeter = p.channel_width_parallel_to_nozzle - p.number_of_ribs * p.rib_width
+    prime_hot_wall_perimeter = p.channel_width_along_hot_wall - p.number_of_ribs * p.rib_width
 
     rib_perimeter = p.number_of_ribs * (2 * p.rib_height + p.rib_width)
     rib_efficiency = _straight_fin_efficiency(coolant_side_heat_transfer_coefficient, p.rib_width, p.rib_height + p.rib_width / 2, p)
@@ -1265,16 +1286,18 @@ end
 
 function get_overall_coolant_side_heat_transfer(
     p, system, nozzle_station, helical_station,
-    gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature,
     coolant_temperature, coolant_pressure,
 )
     unmodified_boiling_heat_flux = get_overall_coolant_side_heat_flux(
         p, system, nozzle_station, helical_station,
-        gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature,
         coolant_temperature, coolant_pressure,
     )
 
-    unmodified_boiling_heat_transfer_coefficient = unmodified_boiling_heat_flux / (coolant_side_wall_surface_temperature - coolant_temperature) 
+    if p.coolant_side_wall_surface_temperature == coolant_temperature
+        return 0.0
+    else
+        unmodified_boiling_heat_transfer_coefficient = unmodified_boiling_heat_flux / (p.coolant_side_wall_surface_temperature - coolant_temperature)
+    end
     #this is probably wrong, no idea how to get the heat transfer coefficient with correlations that return the heat flux directly 
 
     area_ratio, overall_surface_efficiency = get_fin_geometry_modifier_parameters(
@@ -1288,53 +1311,49 @@ function get_overall_coolant_side_heat_transfer(
 end
 
 function _converge_wall_surface_temperatures(
-    du, u, p, system, nozzle_station,
+    gas_side_wall_surface_temperature, 
+    p, system, nozzle_station,
     coolant_temperature, coolant_pressure
 )
-    gas_side_wall_surface_temperature = u[1] * u"K"
-    coolant_side_wall_surface_temperature = u[2] * u"K"
-
+    #@show gas_side_wall_surface_temperature
+    #=
     update_properties!(
-        p, system, coolant_temperature, coolant_pressure,
-        gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature
+        p, system, coolant_temperature, coolant_pressure
     )
+        =#
 
-    overall_gas_side_heat_transfer, bartz_correlation_returned_values = get_overall_gas_side_heat_transfer(
+    overall_gas_side_heat_transfer = get_overall_gas_side_heat_transfer(
         p, system, nozzle_station, 
         gas_side_wall_surface_temperature
     )
 
-
-    @show gas_side_wall_surface_temperature
-    @show coolant_side_wall_surface_temperature
-    @show temperature_to_evaluate_at = max(gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature)
-    @show p.wall_yield_strength = system.wall_yield_strength_at_temp_interp(ustrip(u"K", temperature_to_evaluate_at)) * u"Pa"
-
     update_min_wall_thickness!(
         p, system,
-        gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature,
-        coolant_pressure, bartz_correlation_returned_values
+        gas_side_wall_surface_temperature,
+        coolant_pressure
     )
 
     helical_station = get_helical_station(
         p, system, nozzle_station, coolant_temperature, coolant_pressure
     )
 
+    overall_gas_side_heat_flux = overall_gas_side_heat_transfer / nozzle_station.wall_area
+
+    p.coolant_side_wall_surface_temperature = gas_side_wall_surface_temperature - overall_gas_side_heat_flux * p.wall_thickness / p.wall_thermal_conductivity
+
+    #=
     wall_heat_transfer = get_wall_heat_transfer(
         p, system, nozzle_station, helical_station,
         gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature
     )
+        =#
 
     overall_coolant_side_heat_transfer = get_overall_coolant_side_heat_transfer(
         p, system, nozzle_station, helical_station,
-        gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature,
         coolant_temperature, coolant_pressure
     )
 
-    du[1] = ustrip(u"W", overall_gas_side_heat_transfer - wall_heat_transfer)
-    du[2] = ustrip(u"W", wall_heat_transfer - overall_coolant_side_heat_transfer)
-
-    return nothing
+    return overall_gas_side_heat_transfer - overall_coolant_side_heat_transfer
 end
 
 function march_nozzle_length(
@@ -1349,43 +1368,38 @@ function march_nozzle_length(
     coolant_temperatures = []
     coolant_pressures = []
 
-    gas_side_wall_surface_temperature = 400.0u"°C" |> u"K"
-    coolant_side_wall_surface_temperature = 150.0u"°C" |> u"K"
-
-    for nozzle_station in nozzle_stations
+    for (i, nozzle_station) in enumerate(reverse(nozzle_stations)) #reverse() for counter-current (coolant flows up the nozzle)
         update_properties!(
-            p, system, p.coolant_temperature, p.coolant_pressure,
-            gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature
+            p, system, p.coolant_temperature, p.coolant_pressure
         )
 
-        _converge_wall_surface_temperatures_closure = (du, u, p) -> _converge_wall_surface_temperatures(
-            du, u, p, system, nozzle_station,
+        # Provisional wall thickness: previous station's value, or the manufacturing minimum on the first station
+        if i == 1
+            p.wall_thickness = p.min_wall_thickness
+        end
+
+        provisional_helical_station = get_helical_station(
+            p, system, nozzle_station, 
             p.coolant_temperature, p.coolant_pressure
         )
 
-        lb = ustrip.(uconvert.(u"K", [100.0u"°C", 20.0u"°C"]))
-        ub = ustrip.(uconvert.(u"K", [1200.0u"°C", 300.0u"°C"]))
-        
-        prob = NonlinearProblem(_converge_wall_surface_temperatures_closure, [ustrip(u"K", gas_side_wall_surface_temperature), ustrip(u"K", coolant_side_wall_surface_temperature)], p; lb = lb, ub = ub)
+        p.nucleate_boiling_onset_wall_temperature = find_nucleate_boiling_onset_wall_temperature(
+            p, system, nozzle_station, provisional_helical_station,
+            p.coolant_temperature, p.coolant_pressure
+        )
 
-        sol = solve(prob, FastShortcutNonlinearPolyalg(autodiff = AutoFiniteDiff()))
-
-        # Assign the converged wall temperatures to the next guess because they're probably quite close
-        gas_side_wall_surface_temperature = sol.u[1] * u"K"
-        coolant_side_wall_surface_temperature = sol.u[2] * u"K"
+        gas_side_wall_surface_temperature = find_zero(gas_side_wall_surface_temperature -> 
+            _converge_wall_surface_temperatures(
+                gas_side_wall_surface_temperature, p, system, nozzle_station,
+                p.coolant_temperature, p.coolant_pressure
+            ), 
+            (p.coolant_temperature + 0.02u"K", 750.0u"K"),
+            Roots.A42(),
+            xatol = 0.01u"K",
+        )
 
         # We must call the residual to the solution one more time so that we don't get any finite difference values in p
-        _converge_wall_surface_temperatures(similar(sol.u), sol.u, p, system, nozzle_station, p.coolant_temperature, p.coolant_pressure)
-
-        overall_gas_side_heat_transfer, bartz_correlation_returned_values = get_overall_gas_side_heat_transfer(
-            p, system, nozzle_station, 
-            gas_side_wall_surface_temperature
-        )
-
-        update_min_wall_thickness!(
-            p, system,
-            p.coolant_pressure, bartz_correlation_returned_values
-        )
+        _converge_wall_surface_temperatures(gas_side_wall_surface_temperature, p, system, nozzle_station, p.coolant_temperature, p.coolant_pressure)
 
         helical_station = get_helical_station(
             p, system, nozzle_station, 
@@ -1396,13 +1410,11 @@ function march_nozzle_length(
         # Find the coolant side heat transfer once again
         overall_coolant_side_heat_transfer = get_overall_coolant_side_heat_transfer(
             p, system, nozzle_station, helical_station,
-            gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature,
             p.coolant_temperature, p.coolant_pressure
         )
 
         coolant_pressure_drop = get_helix_frictional_pressure_drop(
             p, system, nozzle_station, helical_station,
-            gas_side_wall_surface_temperature, coolant_side_wall_surface_temperature,
             p.coolant_temperature, p.coolant_pressure
         )
 
@@ -1412,6 +1424,10 @@ function march_nozzle_length(
 
         p.coolant_pressure -= coolant_pressure_drop
 
+        if p.coolant_pressure <= 3.0u"bar"
+            error("The coolant pressure $(uconvert(u"bar", p.coolant_pressure)) at nozzle station $(i + 1) is below 3 bar, consider lowering pressure drop by some means")
+        end
+
         #update next nozzle station's pressure and temperature
         push!(coolant_temperatures, p.coolant_temperature)
         push!(coolant_pressures, p.coolant_pressure)
@@ -1420,7 +1436,7 @@ function march_nozzle_length(
     return p, system
 end
 
-#OPTION 1 (determines optimial orifice for a given inlet pressure) START
+#OPTION 1: (determines optimial orifice for a given inlet pressure) START
 function determine_optimal_orifice!(
     p, system, nozzle_stations,
 )
@@ -1470,6 +1486,7 @@ end
 
 nominal_properties = get_nominal_p(properties, uncertainties)
 
-solve_overall_system!(nominal_properties, system, nozzle_stations)
+@time solve_overall_system!(nominal_properties, system, nozzle_stations)
+#@VSCodeServer.profview solve_overall_system!(nominal_properties, system, nozzle_stations)
 
 #margin ratio = (capacity − demand) / combined uncertainty of capacity and demand
