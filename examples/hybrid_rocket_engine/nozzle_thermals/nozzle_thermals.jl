@@ -88,7 +88,7 @@ system = (
     cad_data = cad_data,
     nozzle_throat_position = get_nozzle_throat_position(cad_data), #function defined in nozzle_stations_creator.jl
 
-    coolprop_fluid = "ethanol",
+    coolprop_fluid = "IF97:water",
 
     # Model Modes:
     use_frozen_cea_interps = true, #equilibrium overpredicts way too much, we're always going to use frozen cea interps from now on
