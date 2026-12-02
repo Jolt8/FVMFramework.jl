@@ -16,6 +16,12 @@ pump → tee ─→ bypass needle valve → drain     (sets how much flow goes t
     - 1/4" tube OD to -4 ORB fitting:
         - https://www.mcmaster.com/52245K264/ (33$ each)
         - nothing found on aliexpress, we're going to do MCMaster for this one
+
+- -2 SAE O-ring Boss to 1/8" NPT 
+    - https://greggdistributors.ca/hose-and-fittings/Hydraulic-Fittings/Hydraulic-Adapters/steel-hydraulic-hose-adapters/bre64050202o?srcid=search 
+    - search up item code: 6405-02-02
+    - Had notebookLM find some options: https://notebook.google.com/notebook/4462e421-f1b0-467f-a87f-788461180dca 
+    - (-2 ORB to 1/8" female npt) https://www.hpcouplers.com/collections/foster-orb-stainless-fittings/products/foster-fss316-6405-02-02 
     
 - Valves (these aren't backpressure valves, but they might be good enough)
     - (1/4" compression tube x 1/4" compression tube) needle valve (8$ CAD):
@@ -24,3 +30,5 @@ pump → tee ─→ bypass needle valve → drain     (sets how much flow goes t
 - Instrumentation Tees
     - (1/4" compression tube x 1/4" compression tube x M20 female thread 16$) 
         - https://www.aliexpress.com/item/1005009037956965.html?spm=a2g0o.productlist.main.26.6ca9iPj2iPj2Vs&algo_pvid=07752808-a413-438a-b6ea-5d85b43b9bad&algo_exp_id=07752808-a413-438a-b6ea-5d85b43b9bad-25&pdp_ext_f=%7B%22order%22%3A%2212%22%2C%22eval%22%3A%221%22%2C%22fromPage%22%3A%22search%22%7D&pdp_npi=6%40dis%21CAD%2116.94%2113.38%21%21%2177.14%2160.93%21%402101c28d17961523097227037e0fb0%2112000047671812333%21sea%21CA%210%21ABX%211%210%21n_tag%3A-29910%3Bd%3A7012a332%3Bm03_new_user%3A-29895&curPageLogUid=RhUPqvduU46o&utparam-url=scene%3Asearch%7Cquery_from%3A%7Cx_object_id%3A1005009037956965%7C_p_origin_prod%3A
+
+
