@@ -88,7 +88,7 @@ system = (
     cad_data = cad_data,
     nozzle_throat_position = get_nozzle_throat_position(cad_data), #function defined in nozzle_stations_creator.jl
 
-    coolprop_fluid = "IF97:water",
+    coolprop_fluid = "IF97::water",
 
     # Model Modes:
     use_frozen_cea_interps = true, #equilibrium overpredicts way too much, we're always going to use frozen cea interps from now on
@@ -121,7 +121,7 @@ uncertainties = (
     ),
     =#
     #The bartz heat flux correlation is known to overpredict the heat transfer coefficient at the throat
-    bart_heat_flux_correlation_uncertainty = (
+    bartz_heat_flux_correlation_uncertainty = (
         low = 0.6,
         high = 1.3,
         nominal = 1.0,
@@ -273,7 +273,7 @@ properties = ComponentVector(
 
     wall_elastic_modulus = 69.5u"GPa",
     wall_poissons_ratio = 0.33,
-    wall_roughness = 30.0u"μm", #typically around 10-50 μm for SLM printed aluminum
+    wall_roughness = 10.0u"μm", #typically around 10-50 μm for SLM printed aluminum
     wall_equivalent_sand_grain_roughness = 0.0u"m",
 
     #we can set this to be zero to disable ribs!
@@ -327,8 +327,8 @@ Revise.includet(joinpath(@__DIR__, "variable_methods/margins/margin_helper_funct
 #all margins will have a margin.desired and a margin.found
 margins = (
     wall_thermal_stress_margin = (
-        desired = 1.0,
-        type = :sized_to,
+        desired = 1.5,
+        type = :rated_against,
     ),
     wall_pressure_stress_margin = (
         desired = 1.5,
@@ -431,13 +431,13 @@ optimized_parameters = (
 coolant_inlet_pressure_optimized_property = (
     min = 50.0u"bar",
     max = 175.0u"bar",
-    guess = 50.0u"bar",
+    guess = 124.0u"bar",
 )
 
 coolant_mass_flow_optimized_property = (
     min = 0.05u"kg/s",
     max = 0.2u"kg/s",
-    guess = 0.085u"kg/s"
+    guess = 0.076u"kg/s"
 )
 
 outlet_orifice_area_optimized_property = (
@@ -588,7 +588,7 @@ function update_system_bartz_heat_transfer_coefficient!(p, system, nozzle_statio
     )
 
     # Model uncertainties:
-    gas_side_convective_heat_transfer_coefficient *= p.bart_heat_flux_correlation_uncertainty
+    gas_side_convective_heat_transfer_coefficient *= p.bartz_heat_flux_correlation_uncertainty
 
     gas_side_convective_heat_transfer_coefficient = ustrip(upreferred(gas_side_convective_heat_transfer_coefficient)) * u"W/(m^2*K)"
     #since we're not using rational exponents, we can convert it to regular units easily, so we'll just strip it
@@ -718,10 +718,24 @@ function get_max_wall_thickness_due_to_hot_wall_thermal_stress(
     # There's a temperature difference version of this as well, but it's not dependent on wall_thickness, so we're not going to use it
 
     # Thermal stress is self-limiting, so its limit can be 2 * yield_strength instead of just yield_strength.
+    
+    #=
     max_wall_thickness_due_to_thermal_stress = (
         (2 * (2 * wall_yield_strength / p.wall_thermal_stress_margin.desired) * p.wall_thermal_conductivity * (1 - p.wall_poissons_ratio)) / 
         (p.wall_elastic_modulus * p.wall_coefficient_of_thermal_expansion * surface_heat_flux * p.hot_wall_thermal_stress_uncertainty)
+    )=#
+
+    max_wall_thickness_due_to_thermal_stress = (
+        (2 * (2 * wall_yield_strength) * p.wall_thermal_conductivity * (1 - p.wall_poissons_ratio)) / 
+        (p.wall_elastic_modulus * p.wall_coefficient_of_thermal_expansion * surface_heat_flux * p.hot_wall_thermal_stress_uncertainty)
     )
+
+    actual_thermal_stress_margin = (
+        (4 * wall_yield_strength * p.wall_thermal_conductivity * (1 - p.wall_poissons_ratio)) / 
+        (p.wall_thickness * p.wall_elastic_modulus * p.wall_coefficient_of_thermal_expansion * surface_heat_flux * p.hot_wall_thermal_stress_uncertainty)
+    )
+
+    p.wall_thermal_stress_margin.found = actual_thermal_stress_margin
 
     return max_wall_thickness_due_to_thermal_stress
 end

@@ -7,16 +7,20 @@ redirect_stdout(devnull) do
     include(SCRIPT)
 end
 
-using Printf
+using Printf, Dates
 
 f(x, u, d = 3) = round(ustrip(uconvert(u, x)), digits = d)
 
+# Mirrors march_nozzle_length: counter-current, the coolant enters at the nozzle exit and flows toward the chamber
+# (`reverse(nozzle_stations)`). Rows are stored by geometric station index (1 = chamber end, N = nozzle exit),
+# with `flow_order` giving the order the coolant reaches them.
 function record_march(p, system, nozzle_stations)
-    rows = NamedTuple[]
+    rows = Vector{NamedTuple}(undef, length(nozzle_stations))
     p.coolant_temperature = p.coolant_inlet_temperature
     p.coolant_pressure = p.coolant_inlet_pressure
 
-    for (i, nozzle_station) in enumerate(nozzle_stations)
+    for (i, station_index) in enumerate(reverse(eachindex(nozzle_stations)))
+        nozzle_station = nozzle_stations[station_index]
         update_properties!(p, system, p.coolant_temperature, p.coolant_pressure)
         if i == 1
             p.wall_thickness = p.min_wall_thickness
@@ -45,8 +49,9 @@ function record_march(p, system, nozzle_stations)
         boiling = p.coolant_side_wall_surface_temperature >= p.nucleate_boiling_onset_wall_temperature
         chf_margin = boiling ? ustrip(NoUnits, p.critical_heat_flux_margin.found) : NaN
 
-        push!(rows, (
-            station = i,
+        rows[station_index] = (
+            station = station_index,
+            flow_order = i,
             position_mm = f(nozzle_station.middle_position, u"mm"),
             diameter_mm = f(nozzle_station.middle_diameter, u"mm"),
             section = nozzle_station.is_converging ? "converging" : "diverging",
@@ -74,11 +79,14 @@ function record_march(p, system, nozzle_stations)
             coolant_velocity_m_s = f(helical_station.coolant_velocity, u"m/s", 3),
             helix_angle_deg = round(rad2deg(ustrip(NoUnits, helical_station.channel_helix_angle_relative_to_circumference)), digits = 2),
             channel_length_mm = f(helical_station.channel_length_along_nozzle_station, u"mm", 3),
-        ))
+        )
 
         h_new = p.coolant_enthalpy + Q_cool / p.coolant_mass_flow
         p.coolant_temperature = PropsSI("T", "H", ustrip(u"J/kg", h_new), "P", ustrip(u"Pa", p.coolant_pressure), system.coolprop_fluid) * u"K"
         p.coolant_pressure -= dP
+        if p.coolant_pressure <= 3.0u"bar"
+            error("coolant pressure $(uconvert(u"bar", p.coolant_pressure)) fell below 3 bar after station $(station_index)")
+        end
     end
     return rows
 end
@@ -117,7 +125,7 @@ thermal_violations = count(tw .> tmaxth)
 
 summary = IOBuffer()
 println(summary, "# Nozzle thermals: nominal case results\n")
-println(summary, "Generated 2026-11-27 from the unmodified nozzle_thermals.jl (nominal uncertainties, mode = $(system.outlet_orifice_area_or_inlet_pressure_adjusted)).\n")
+println(summary, "Generated $(Dates.format(now(), "yyyy-mm-dd HH:MM")) from the unmodified nozzle_thermals.jl (nominal uncertainties, counter-current: coolant enters at the nozzle exit and leaves at the chamber end, mode = $(system.outlet_orifice_area_or_inlet_pressure_adjusted)).\n")
 println(summary, "## Inputs that set this run\n")
 println(summary, "| Input | Value |\n|---|---|")
 for (lab, v) in [
@@ -133,8 +141,8 @@ println(summary, "\n## Headline results\n")
 println(summary, "| Result | Value | Where |\n|---|---|---|")
 i1 = imax(Tgw); i2 = imax(q); i3 = argmin(sub); i4 = imax(Tcw)
 for (lab, v, w) in [
-        ("Coolant outlet temperature", "$(f(outlet_T, u"°C", 2)) °C (rise $(round(f(outlet_T, u"°C", 3) - f(inlet_T, u"°C", 3), digits = 2)) K)", "exit"),
-        ("Coolant outlet pressure", "$(f(outlet_P, u"bar", 3)) bar (drop $(round(f(inlet_P - outlet_P, u"bar", 4), digits = 3)) bar)", "exit"),
+        ("Coolant outlet temperature", "$(f(outlet_T, u"°C", 2)) °C (rise $(round(f(outlet_T, u"°C", 3) - f(inlet_T, u"°C", 3), digits = 2)) K)", "chamber end (station 1)"),
+        ("Coolant outlet pressure", "$(f(outlet_P, u"bar", 3)) bar (drop $(round(f(inlet_P - outlet_P, u"bar", 4), digits = 3)) bar)", "chamber end (station 1)"),
         ("Outlet orifice area (sized)", "$(round(ustrip(u"mm^2", orifice_area), digits = 4)) mm² (≈ $(round(2*sqrt(ustrip(u"mm^2", orifice_area)/pi), digits = 3)) mm dia)", "outlet"),
         ("Total heat into coolant", "$(round(Qtot / 1000, digits = 3)) kW (gas side total $(round(Qgas_tot / 1000, digits = 3)) kW)", "all stations"),
         ("Peak gas-side wall temperature", "$(Tgw[i1]) °C", "station $(i1), x = $(rows[i1].position_mm) mm, M = $(rows[i1].mach)"),
@@ -154,6 +162,7 @@ println(summary, "\nCross-check: your own `solve_overall_system!` gives outlet $
 
 println(summary, "## Selected stations\n")
 sel = unique(sort([1, 25, 50, 75, 90, 95, i2, i1, 101, 105, 110, 125, 150, 175, length(rows)]))
+println(summary, "Station numbers run from the chamber end (1) to the nozzle exit ($(length(rows))); the coolant flows from the exit toward the chamber.\n")
 println(summary, "| # | x (mm) | D (mm) | M | q conv (MW/m²) | T gas wall (°C) | T cool wall (°C) | T bulk (°C) | Subcool (K) | T ONB (°C) | Boil | t wall (mm) | t max thermal (mm) | P (bar) |")
 println(summary, "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|")
 for k in sel
