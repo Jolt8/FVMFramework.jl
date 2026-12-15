@@ -1,0 +1,5 @@
+
+
+
+Activated Carbon Media (2.27 kg for $42.35 CAD):
+- https://www.amazon.ca/AQUAPAPA-Activated-Charcoal-Aquarium-Canister/dp/B07KPQ4RPY/ref=sr_1_11?crid=2FHMTTVU85CCK&dib=eyJ2IjoiMSJ9.OgoRjS8gn4KjCy9hIXTsb_OhrS8s5jRUbInJBd4TuK5u3jMxgvdg4n-2t9XsGPBTBggCBXX5SnPtZbKUHMvaQWd6lDVWbODRpUVrw91hDnf6E3CqRZDy2NsK537YJUXrawyKpGRk3_AXauTYzIL9ZtVThWuSjD5YE0rSFoixDNr81zecamkVwKKJC_du8WziwF5CdkFspWQVUa5iaSApUftdtY8OGGOLrvXDtr2E9tDI28pD8QOrDRCT56Lv61SJbIdImm3bDTZzT1ijY8Cfq66aSUzrT3iVNPpZ5GC55Jw.8qYxEN1y98uRetIG-Jwl0mJX5L-ixEtRtGaJuqBB4HQ&dib_tag=se&keywords=activated+carbon+pellets&qid=1797303650&sprefix=activated+carbon+pel%2Caps%2C542&sr=8-11
