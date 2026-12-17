@@ -8,6 +8,8 @@ using CoolProp
 
 system = (
     main_gas_coolprop_fluid = "methane",
+    use_tariff_pollutant_mass_fractions = true,
+    size_activated_carbon_for_desired_research_saturation_time = false, # false sizes for plant_turnaround_interval
 );
 
 uncertainties = (
@@ -106,8 +108,20 @@ function update_main_stream_properties(p, system)
     p.main_stream.density = PropsSI("D", "T", temperature, "P", pressure, system.main_gas_coolprop_fluid)
 end
 
-function update_properties(p, system)
+function update_inlet_pollutant_mass_fractions(p, system)
+    pollutant_mass_fractions = if system.use_tariff_pollutant_mass_fractions
+        p.main_stream.tariff_pollutant_mass_fractions
+    else
+        p.main_stream.operating_pollutant_mass_fractions
+    end
+
+    p.main_stream.mass_fractions.hydrogen_sulfide = pollutant_mass_fractions.hydrogen_sulfide
+    p.main_stream.mass_fractions.tbm = pollutant_mass_fractions.tbm
+end
+
+function update_properties!(p, system)
     p.main_stream.mass_flow = p.main_stream_inlet_mass_flow
+    update_inlet_pollutant_mass_fractions(p, system)
     update_main_stream_properties(p, system)
 end
 
@@ -165,6 +179,5 @@ properties = add_margins_to_properties(properties, activated_carbon_filter_margi
 
 p = ustrip.(upreferred.(properties)) # unitless base SI
 
-update_properties(p, system)
-activated_carbon_filter(p, system)
-pressure_drop = activated_carbon_filter_pressure_drop(p, system)
+update_process_properties(p, system)
+activated_carbon_filter!(p, system)

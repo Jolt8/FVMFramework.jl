@@ -30,7 +30,6 @@ uncertainties = (
         - cost_per_service (based on materials used and labour hours per service)
         - service_duration
 =#
-    
 
 properties = ComponentVector(
     # Catalyst Properties:
