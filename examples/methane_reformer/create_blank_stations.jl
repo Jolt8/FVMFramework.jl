@@ -33,6 +33,7 @@ function create_stations(system)
     syngas_return_station_blank = ComponentVector(
         length = 0.0u"m",
         cross_sectional_area = 0.0u"m^2",
+        hydraulic_diameter = 0.0u"m",
         reformer_shared_wall_area = 0.0u"m^2",
     )
 
@@ -41,6 +42,7 @@ function create_stations(system)
     reformer_station_blank = ComponentVector(
         length = 0.0u"m",
         cross_sectional_area = 0.0u"m^2",
+        hydraulic_diameter = 0.0u"m",
         syngas_return_shared_wall_area = 0.0u"m^2",
         flue_gas_shared_wall_area = 0.0u"m^2"
     )
@@ -50,6 +52,7 @@ function create_stations(system)
     reformer_endcap_station_blank = ComponentVector(
         length = 0.0u"m",
         cross_sectional_area = 0.0u"m^2",
+        hydraulic_diameter = 0.0u"m",
         syngas_return_shared_wall_area = 0.0u"m^2",
         flue_gas_shared_wall_area = 0.0u"m^2"
     )
@@ -59,6 +62,7 @@ function create_stations(system)
     flue_gas_station_blank = ComponentVector(
         length = 0.0u"m",
         cross_sectional_area = 0.0u"m^2",
+        hydraulic_diameter = 0.0u"m",
         reformer_shared_wall_area = 0.0u"m^2",
         sleeve_wall_area = 0.0u"m^2"
     )
