@@ -1,10 +1,13 @@
+using Revise
+
 using Unitful
 using ComponentArrays
 
 include("create_blank_stations.jl")
 include("combustor_geometry.jl")
-include("combustion_gas_properties.jl")
-include("reforming_gas_properties.jl")
+include("llm_developed_helper_scripts/combustion_gas_properties.jl")
+include("llm_developed_helper_scripts/reforming_gas_properties.jl")
+include("llm_developed_helper_scripts/xu_froment_kinetics.jl")
 
 system = (
     main_gas_coolprop_fluid = "methane",
@@ -23,34 +26,91 @@ uncertainties = (
         nominal = 1.0,
         type = (:model, :parameter, or :parameter_modifier),
         worst_case = (:high or :low)
+        # can leave worst_case out if that's uncertain/doesn't matter
     ),
     =#
-    bed_void_fraction = (
-        low = 0.36,
-        high = 0.42,
-        nominal = 0.39,
+
+    # I've decided we're going to be using irregular catalysts, so the void fraction is actually quite high and uncertain until we measure it
+    bed_void_fraction = ( 
+        low = 0.40,
+        high = 0.55,
+        nominal = 0.45,
         type = :parameter,
         worst_case = :low
     ),
     catalyst_particle_density = (
         low = 1500.0u"kg/m^3",
         high = 2300.0u"kg/m^3",
-        nominal = 1800.0u"kg/m^3"
+        nominal = 1800.0u"kg/m^3",
+        type = :parameter
+    ),
+    # We need to fit this one to experimental data
+    catalyst_sphericity = (
+        min = 0.6,
+        max = 0.75,
+        nominal = 0.7,
+        type = :parameter
+    ),
+    fitted_effectiveness_diameter = (
+        min = 0.02u"mm",
+        max = 2.0u"mm",
+        nominal = 0.2u"mm",
+        type = :parameter
+    ),
+    # Multiplies the Xu & Froment rates: how active our catalyst is compared to theirs (1.0 = the same)
+    # PLACEHOLDER range: covers a different nickel loading and losing activity over the run, narrow it with experimental data
+    reforming_kinetics_activity_effectiveness_factor = (
+        min = 0.2,
+        max = 2.0,
+        nominal = 1.0,
+        type = :parameter_modifier,
+        worst_case = :low
     ),
     reforming_mixture_conductivity_uncertainty = (
         low = 0.9,
         high = 1.1,
         nominal = 1.0,
-        type = :parameter_modifier,
-        worst_case = :high #kinda ambiguous whether this is low or high
-    )
+        type = :parameter_modifier
+    ),
 )
 
 syngas_return_stations, reformer_stations, reformer_endcap_stations, flue_gas_stations, combustor_stations = create_stations(system)
 
 properties = ComponentVector(
+    # Main sizing parameters:
     reformed_methane_mass_flow = 3.6e-5u"kg/s", # Main sizing parameter
 
+    # Since this is a bench test, we want the unit to destroy itself in a short enough time period where the effects of metal dusting, creep, and other stresses 
+    # can be quantified once this time is up 
+    # 200 hrs seems like a good runtime for this
+    design_life = 200.0u"hr",
+
+    # Now that I'm thinking about it, we're probably going to inject the steam in a superheated state and the methane just at room temperature
+    # We may want a section of the bed to just be an inert material, but I think just having catalyst all the way throughout is better
+    # If we do this, we need to mix the steam and methane's temperatures together
+    # Ughhh, we're starting to get to the point where we may need to design the boiler before we design the reformer
+    reformer_inlet_temperature = 773.0u"K",
+    
+    # To avoid a root find that would require marching the entire solver again with a wall thickness, we instead just use this 
+    # There's barely any pressure stress between the two, so using what's the most avaliable and thin is good enough
+    reformer_syngas_wall_thickness = 1.0u"mm",
+
+    expected_flue_gas_max_wall_temperature = 1173.15u"K",
+
+    # Temperature of combustor reactants before they combust
+    combustor_inlet_temperature = 293.0u"K", 
+
+    # The deflector cone covers the reformer's end cap so no heat passes through it, measured from the vertical axis
+    # Fixed rather than optimized: with a straight frustum outer wall, 45 deg with zero standoff gave the most even flow area along the passage
+    deflector_cone_half_angle = 45.0u"°",
+
+    # Height of the cone tip above the combustor tube's exit plane, in tube radii (see size_combustor_geometry!)
+    cone_tip_standoff_over_tube_radius = 0.0, 
+    minimum_combustor_tube_diameter = 10.0u"mm", # PLACEHOLDER: below this, flame quenching is a risk
+    combustor_inlet_pressure = 1.0u"atm",
+
+    # Other important properties that are pretty much fixed:
+    # We actually shouldn't use this since the LLM developed gas property scripts use different molecular weights
     molecular_weights = (
         methane = 16.04u"g/mol",
         water = 18.01u"g/mol",
@@ -63,18 +123,9 @@ properties = ComponentVector(
     methane_combustion_lhv = -802.3u"kJ/mol",
     air_oxygen_mass_fraction = 0.2314,
     air_oxygen_mole_fraction = 0.2095,
-    combustor_inlet_temperature = 293.0u"K", # Temperature of combustor reactants before they combust
-    
-    # To avoid a root find that would require marching the entire solver again with a wall thickness, we instead just use this 
-    guessed_reformer_flue_gas_wall_thickness = 5.0u"mm",
-    # The deflector cone covers the reformer's end cap so no heat passes through it, measured from the vertical axis
-    # Fixed rather than optimized: with a straight frustum outer wall, 45 deg with zero standoff gave the most even flow area along the passage
-    deflector_cone_half_angle = 45.0u"°",
-    # Height of the cone tip above the combustor tube's exit plane, in tube radii (see size_combustor_geometry!)
-    cone_tip_standoff_over_tube_radius = 0.0,
-    minimum_combustor_tube_diameter = 10.0u"mm", # PLACEHOLDER: below this, flame quenching is a risk
-    combustor_inlet_pressure = 1.0u"atm",
 
+
+    # Stations:
     syngas_return_stations = syngas_return_stations,
     reformer_stations = reformer_stations,
     reformer_endcap_stations = reformer_endcap_stations,
@@ -84,6 +135,37 @@ properties = ComponentVector(
 
     # Cached Properties:
     combustor_outlet_temperature = 0.0u"K",
+
+    # Properties at the current station, overwritten by the update_..._properties functions (plain SI)
+    reformer_temperature = 0.0, # [K]
+    reformer_density = 0.0, # [kg/m^3]
+    reformer_cp = 0.0, # [J/(kg*K)]
+    reformer_viscosity = 0.0, # [Pa*s], dynamic
+    reformer_kinematic_viscosity = 0.0, # [m^2/s]
+    reformer_k = 0.0, # [W/(m*K)], gas only
+    reformer_prandtl = 0.0,
+    reformer_molecular_weights = 0.0, # [kg/mol], mixture average
+    reformer_partial_pressures = (methane = 0.0, water = 0.0, carbon_monoxide = 0.0, carbon_dioxide = 0.0, hydrogen = 0.0), # [Pa]
+    reformer_smr_equilibrium_constant = 0.0, # [Pa^2]
+    reformer_wgs_equilibrium_constant = 0.0,
+
+    syngas_return_temperature = 0.0, # [K]
+    syngas_return_density = 0.0, # [kg/m^3]
+    syngas_return_cp = 0.0, # [J/(kg*K)]
+    syngas_return_viscosity = 0.0, # [Pa*s], dynamic
+    syngas_return_kinematic_viscosity = 0.0, # [m^2/s]
+    syngas_return_k = 0.0, # [W/(m*K)], gas only
+    syngas_return_prandtl = 0.0,
+    syngas_return_molecular_weights = 0.0, # [kg/mol], mixture average
+
+    flue_gas_temperature = 0.0, # [K]
+    flue_gas_density = 0.0, # [kg/m^3]
+    flue_gas_cp = 0.0, # [J/(kg*K)]
+    flue_gas_viscosity = 0.0, # [Pa*s], dynamic
+    flue_gas_kinematic_viscosity = 0.0, # [m^2/s]
+    flue_gas_k = 0.0, # [W/(m*K)], gas only
+    flue_gas_prandtl = 0.0,
+    flue_gas_molecular_weights = 0.0, # [kg/mol], mixture average
 )
 
 optimized_parameters = (
@@ -91,12 +173,6 @@ optimized_parameters = (
         min = 2.5,
         max = 3.5,
         guess = 3.0
-    ),
-
-    reformer_syngas_wall_thickness = (
-        min = 1.0u"mm",
-        max = 10.0u"mm",
-        guess = 5.0u"mm",
     ),
     
     # I was going to size other things around this variable, but I don't think that's actually the right approach
@@ -179,10 +255,20 @@ optimized_parameters = (
         guess = 50.0u"kg/(mol/s)"
     ),
 
+    #=
     catalyst_particle_diameter = (
         min = 0.5u"mm",
         max = 3.0u"mm",
         guess = 2.0u"mm"
+    ),
+    =#
+
+    # To not have to intentionally crash the optimizer if the chosen catalyst_particle_diameter goes below 6 relative to the reformer_gap
+    # we're using this ratio instead
+    reformer_gap_to_effective_catalyst_diameter_ratio = (
+        min = 6.0,
+        max = 20.0,
+        guess = 8.0
     ),
     
     # We will convert this residence time to face velocity later
@@ -264,15 +350,18 @@ function size_smr_initial_inputs!(p, system)
     # Determining the steam, methane and total mass flow required for SMR
     p.reformer_inlet_steam_mass_flow = ((p.reformed_methane_mass_flow / p.molecular_weights.methane) * p.steam_to_carbon_ratio) * p.molecular_weights.water
 
-    p.reformer_inlet_mass_flow = p.reformed_methane_mass_flow + p.reformer_inlet_steam_mass_flow
+    p.reformer_mass_flow = p.reformed_methane_mass_flow + p.reformer_inlet_steam_mass_flow
 
-    p.reformer_inlet_mass_fractions.methane = p.reformed_methane_mass_flow / p.reformer_inlet_mass_flow
-    p.reformer_inlet_mass_fractions.water = p.reformer_inlet_steam_mass_flow / p.reformer_inlet_mass_flow
+    p.reformer_inlet_mass_fractions.methane = p.reformed_methane_mass_flow / p.reformer_mass_flow
+    p.reformer_inlet_mass_fractions.water = p.reformer_inlet_steam_mass_flow / p.reformer_mass_flow
+
+    # We're also going to have to find the inlet temperature with the assumed methane and steam inlet temperatures
+    # We'll assume that their pressures are the same
 end
 
 function size_combustion_initial_inputs!(p, system)
     # Determining the methane and air mass flow required for the combustor section
-    smr_reactions_per_second_by_mole = ((p.reformer_inlet_mass_flow * p.reformer_inlet_mass_fractions.methane) / p.molecular_weights.methane) * p.desired_methane_conversion
+    smr_reactions_per_second_by_mole = ((p.reformer_mass_flow * p.reformer_inlet_mass_fractions.methane) / p.molecular_weights.methane) * p.desired_methane_conversion
 
     required_smr_reaction_wattage = smr_reactions_per_second_by_mole * p.primary_smr_heat_of_reaction
 
@@ -306,15 +395,20 @@ function size_reformer_endcap_geometry!(p, system)
     #diagonal_annulus_area = 
     #SCREW IT, I'm just going to use the annulus area even though this is less accurate
 
+    # Same simplification for the hydraulic diameter: 4 * area / wetted perimeter of the straight annulus, which works out to 2 * gap
+    straight_annulus_hydraulic_diameter = 2 * (p.reformer_section_outer_wall_radius - p.reformer_section_inner_wall_radius)
+
     # Station 1: under the annulus, flowing down
     p.reformer_endcap_stations[1].length = distance_from_syngas_return_pipe_bottom_to_reformer_pipe_bottom / 2
     p.reformer_endcap_stations[1].cross_sectional_area = straight_annulus_area
+    p.reformer_endcap_stations[1].hydraulic_diameter = straight_annulus_hydraulic_diameter
     p.reformer_endcap_stations[1].syngas_return_shared_wall_area = 0.0u"m^2"
     p.reformer_endcap_stations[1].flue_gas_shared_wall_area = distance_from_syngas_return_pipe_bottom_to_reformer_pipe_bottom * 2 * pi * p.reformer_section_outer_wall_radius
 
     # Station 2: under the annulus, turning inward
     p.reformer_endcap_stations[2].length = distance_from_syngas_return_pipe_bottom_to_reformer_pipe_bottom / 2
     p.reformer_endcap_stations[2].cross_sectional_area = straight_annulus_area
+    p.reformer_endcap_stations[2].hydraulic_diameter = straight_annulus_hydraulic_diameter
     p.reformer_endcap_stations[2].syngas_return_shared_wall_area = 0.0u"m^2"
     p.reformer_endcap_stations[2].flue_gas_shared_wall_area = straight_annulus_area
 
@@ -326,7 +420,7 @@ end
 function size_bed_length_from_catalyst_mass!(p, system)
     p.catalyst_bulk_density = p.catalyst_particle_density * (1 - p.bed_void_fraction)
 
-    feed_methane_molar_flow = (p.reformer_inlet_mass_flow * p.reformer_inlet_mass_fractions.methane) / p.molecular_weights.methane
+    feed_methane_molar_flow = (p.reformer_mass_flow * p.reformer_inlet_mass_fractions.methane) / p.molecular_weights.methane
 
     required_catalyst_volume = (p.catalyst_mass_per_molar_methane_feed * feed_methane_molar_flow) / p.catalyst_bulk_density
 
@@ -351,14 +445,178 @@ function _march_catalyst_bed!(du, u, p, system)
     end
 end
 
+Revise.includet(joinpath(@__DIR__, "section_property_updates.jl"))
+
+function reformer_syngas_return_heat_exchange(
+    reformer_temperature, reformer_pressure, reformer_mass_fractions,
+    syngas_temperature, syngas_pressure, syngas_mass_fractions,
+    p, system
+)
+
+    return du_reformer_enthalpy, du_reformer_pressure, du_syngas_enthalpy, du_syngas_pressure
+end
+
+function reformer_flue_gas_heat_exchange(p, system)
+
+    return du_reformer_enthalpy, du_reformer_pressure, du_flue_gas_enthalpy, du_flue_gas_pressure
+end
+
+# Wall correction factors for packed bed pressure drop
+function wall_correction_A_w(D_h, d_p, ε)
+    return 1 + 2 / (3 * (D_h / d_p) * (1 - ε))
+end
+
+function wall_correction_B_w(D_h, d_p, k_1, k_2)
+    return (k_1 * (d_p / D_h)^2 + k_2)^2
+end
+
+function simple_catalyst_effectiveness!(p, system)
+    diffusion_ratio = p.effective_catalyst_diameter / p.fitted_effectiveness_diameter
+
+    p.reforming_kinetics_diffusion_effectiveness_factor = (coth(3 * diffusion_ratio) - 1 / (3 * diffusion_ratio)) / diffusion_ratio
+end
+
+function catalyst_property_update(p, system, reforming_station)
+    # sizes p.required_spherical_catalyst_diameter based on p.effective_catalyst_diameter
+    # Also sets p.catalyst_K1, p.catalyst_k1, and p.catalyst_k2 (see doc)
+    # We're definitely going to be using irregular catalyst pellets
+    # Update: due to the difficulty of manufacturing my own catalyst, I think I'm going to source some from a researcher at my university or buy them from alibaba
+
+    # To not have to intentionally crash the optimizer if the chosen catalyst_particle_diameter goes below 6 relative to the reformer_gap
+    # we're using reformer_gap_to_effective_catalyst_diameter_ratio as an optimized property instead
+    reformer_gap = (p.reformer_section_outer_wall_radius - p.reformer_section_inner_wall_radius)
+    p.effective_catalyst_diameter = reformer_gap / p.reformer_gap_to_effective_catalyst_diameter_ratio
+
+    simple_catalyst_effectiveness!(p, system)
+
+    #=
+    Pellet shape	K₁	k₁	k₂
+    Spheres	154	1.54	0.87
+    Cylinders	190	2.00	0.77
+    All shapes (use for crushed catalyst)	155	1.42	0.83
+    =#
+    if system.catalyst_shape == :spherical
+        p.catalyst_shape_constant_K1 = 154
+        p.catalyst_shape_constant_k1 = 1.54
+        p.catalyst_shape_constant_k2 = 0.87
+    elseif system.catalyst_shape == :cylindrical
+        #fill the shape constants for the other catalysts
+    elseif system.catalyst_shape == :irregular
+    end
+end
+
+function reformer_station_pressure_drop!(p, system, reformer_station, reformer_pressure, reformer_mass_fractions)
+    #-\frac{dP}{ds}=K_1A_w^2\frac{(1-\varepsilon)^2}{\varepsilon^3}\frac{\mu\,G}{\rho\,d_p^2}+\frac{A_w}{B_w}\frac{(1-\varepsilon)}{\varepsilon^3}\frac{G^2}{\rho\,d_p}
+
+    du_pressure = something
+
+    #=
+    Symbol	Meaning	Unit
+    P	Bed pressure	Pa
+    s	Distance along the bed	m
+    A_w, B_w	Wall corrections for the viscous and inertial terms	–
+    ε	Bed void fraction	–
+    μ	Gas viscosity	Pa·s
+    G	Superficial mass flux in the bed	kg/(m²·s)
+    ρ	Gas density	kg/m³
+    d_p	effective pellet diameter; for other shapes
+    D_h	Bed hydraulic diameter	m
+    K₁, k₁, k₂	Shape constants, below	–
+    =#
+
+    return du_pressure
+end
+
+function reformer_station_reactions!(p, system, reformer_station, reformer_pressure, reformer_mass_fractions)
+    delta_t = reforming_gas_residence_time(reformer_station.length, reformer_station.cross_sectional_area, p.reformer_mass_flow, p.reformer_density, p.bed_void_fraction)
+    new_mass_fractions = reforming_reaction_step(reformer_mass_fractions, p.reformer_temperature, reformer_pressure, delta_t, p)
+
+    return new_mass_fractions
+end
+
+function reformer_station_internals(p, system, reformer_station, reformer_pressure, reformer_mass_fractions)
+    # Pressure Drop:
+    new_pressure = reformer_pressure
+
+    du_pressure = reformer_station_pressure_drop!(p, system, reformer_station, reformer_pressure, reformer_mass_fractions)
+    new_pressure 
+
+    # Reactions
+    new_mass_fractions = reformer_stations_reactions!(p, system, reformer_station, reformer_pressure, reformer_mass_fractions)
+
+
+    
+    return du_enthalpy, du_pressure, new_mass_fractions
+end
+
+function syngas_return_station_internals(p, system)
+    return du_enthalpy, du_pressure
+end
+
+function flue_gas_station_internals(p, system)
+
+    return du_enthalpy, du_pressure
+end
+
+function _methane_reformer_march(du, u, p, system)
+    current_reformer_station_enthalpy = reforming_gas_enthalpy(reformer_mass_fractions, inlet_temperature)
+    current_reformer_station_pressure = p.reformer_inlet_pressure
+
+    for i in 1:system.n_stations
+        syngas_return_station = i
+        reformer_station = i
+        combustor_station = i + system.n_stations
+        
+        # Step 1: march the reformer down the outlet using the guessed syngas and combustor temperature profiles
+        syngas_return_temperature = u[syngas_return_station]
+        combustor_temperature = u[combustor_station]
+
+        reformer_mass_fractions = reforming_inlet_mass_fractions(p)
+        combustor_mass_fractions = combustion_product_mass_fractions(p)
+
+        # Find change in enthalpy due to reactions, heat transfer with other stations
+    end
+end
+
+# NOTE: we're going to be using 310S stainless steel for literally everything in this build
+
+function size_initial_reformer_flue_gas_wall_thickness_larson_miller(p, system)
+    # We're just going to use 310S stainless steel
+    a0 = 21285
+    a1 = -4135
+    C = 9.85
+
+    average_rupture_stress = 10^((p.expected_flue_gas_max_wall_temperature * (C + log10(p.design_life)) - a0) / a1)
+    allowable_stress = 0.8 * average_rupture_stress
+
+    pressure_ratio = (allowable_stress + pressure_difference) / (allowable_stress - pressure_difference)
+    p.reformer_flue_gas_wall_thickness = reformer_inner_radius * (sqrt(pressure_ratio) - 1) + corrosion_allowance
+
+    # Later we have to make sure that the syngas wall temperature is below the expected_flue_gas_max_wall_temperature
+    # we also have to check that the wall can handle the thermal stress
+end
+
+function size_detailed_reformer_flue_gas_wall_thickness(p, system)
+    # Find the highest flue gas temperature and make sure that it's below p.expected_flue_gas_max_wall_temperature
+    if p.measured_flue_gas_max_wall_temperature > p.expected_flue_gas_max_wall_temperature
+        @warn "measured_flue_gas_max_wall_temperature ($(p.measured_flue_gas_max_wall_temperature) K) was higher than the expected_flue_gas_max_wall_temperature ($(p.expected_flue_gas_max_wall_temperature) K)"
+    end
+
+    # Then we'd have to evaluate the thermal stress at each reformer-flue_gas station to make sure that it doesn't exceed 310S's yield strength
+    # Or we could just ignore thermal stress and only see if it's a problem once the optimizer finds a good design using an LLM
+end
+
+
+# Need a closure here to take out system to make it compatible with NLSolve
+
 function size_methane_reformer!(p, system)
-    p.syngas_return_section_area = p.reformer_inlet_mass_flow / p.syngas_return_section_inlet_mass_flux
+    p.syngas_return_section_area = p.reformer_mass_flow / p.syngas_return_section_inlet_mass_flux
 
     p.syngas_return_section_radius = sqrt(p.syngas_return_section_area / pi)
 
     p.reformer_section_inner_wall_radius = p.syngas_return_section_radius + p.reformer_syngas_wall_thickness
     
-    p.reformer_section_area = p.reformer_inlet_mass_flow / p.reformer_section_inlet_superficial_mass_flux
+    p.reformer_section_area = p.reformer_mass_flow / p.reformer_section_inlet_superficial_mass_flux
 
     p.reformer_section_outer_wall_radius = sqrt(p.reformer_section_area / pi + p.reformer_section_inner_wall_radius^2)
 
@@ -367,7 +625,7 @@ function size_methane_reformer!(p, system)
     # We may honestly just want to add an assumed wall thickness here so we don't need another root solve here
     # Claude ran some rough numbers, and the wall thickness doesn't affect heat transfer that much, so we'll just use an assumed wall thickness
 
-    p.flue_gas_section_inner_wall_radius = p.reformer_section_outer_wall_radius + p.guessed_reformer_flue_gas_wall_thickness
+    p.flue_gas_section_inner_wall_radius = p.reformer_section_outer_wall_radius + p.reformer_flue_gas_wall_thickness
 
     p.flue_gas_section_area = p.combustor_mass_flow / p.combustor_section_inlet_mass_flux
 
@@ -380,6 +638,8 @@ function size_methane_reformer!(p, system)
     for reformer_station in p.reformer_stations
         reformer_station.length = p.bed_length / system.n_stations
         reformer_station.cross_sectional_area = p.reformer_section_area
+        # Empty annulus (2 * gap), it doesn't account for the catalyst: packed bed correlations use catalyst_particle_diameter instead
+        reformer_station.hydraulic_diameter = 2 * (p.reformer_section_outer_wall_radius - p.reformer_section_inner_wall_radius)
         reformer_station.syngas_return_shared_wall_area = 2 * pi * p.reformer_section_inner_wall_radius * reformer_station.length
         reformer_station.flue_gas_shared_wall_area = 2 * pi * p.reformer_section_outer_wall_radius * reformer_station.length
     end
@@ -387,17 +647,26 @@ function size_methane_reformer!(p, system)
     for syngas_return_station in p.syngas_return_stations
         syngas_return_station.length = p.bed_length / system.n_stations
         syngas_return_station.cross_sectional_area = p.syngas_return_section_area
+        syngas_return_station.hydraulic_diameter = 2 * p.syngas_return_section_radius
         syngas_return_station.reformer_shared_wall_area = 2 * pi * p.syngas_return_section_radius * syngas_return_station.length
     end
 
     for flue_gas_station in p.flue_gas_stations
         flue_gas_station.length = p.bed_length / system.n_stations
         flue_gas_station.cross_sectional_area = p.flue_gas_section_area
+        flue_gas_station.hydraulic_diameter = 2 * (p.flue_gas_section_outer_wall_radius - p.flue_gas_section_inner_wall_radius)
         flue_gas_station.reformer_shared_wall_area = 2 * pi * p.flue_gas_section_inner_wall_radius * flue_gas_station.length
         flue_gas_station.sleeve_wall_area = 2 * pi * p.flue_gas_section_outer_wall_radius * flue_gas_station.length
     end
 
     p.combustor_outlet_temperature = combustion_adiabatic_flame_temperature(p, combustor_mass_fractions)
 
-    # 4 variable non-linear solve goes here
+    combustor_mass_fractions = combustion_product_mass_fractions(p)
+
+    # We can retrive the combustor's outlet temperature from p since it was previously updated with:
+    # p.combustor_outlet_temperature = combustion_adiabatic_flame_temperature(p, combustor_mass_fractions)
+
+    reformer_mass_fractions = reforming_inlet_mass_fractions(p)
+
+    # Ok, so we just need to guess the temperature of the syngas and combustor temperatures at each station
 end
