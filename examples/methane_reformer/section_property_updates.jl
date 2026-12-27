@@ -5,7 +5,7 @@
 # Pass the neighbouring station's temperature as temperature_guess to speed up the temperature solve
 
 # The reforming gas composition changes along the bed, so enthalpy and pressure aren't enough to get temperature: the local mass fractions are needed too
-function update_reformer_properties(p, system, enthalpy, pressure, mass_fractions; temperature_guess = 900.0)
+function update_reformer_properties!(p, system, enthalpy, pressure, mass_fractions; temperature_guess = 900.0)
     temperature = reforming_gas_temperature(mass_fractions, enthalpy; temperature_guess = temperature_guess)
 
     p.reformer_temperature = temperature
@@ -33,7 +33,7 @@ function update_reformer_properties(p, system, enthalpy, pressure, mass_fraction
 end
 
 # There's no catalyst in the return pipe, so mass_fractions is the reformer's outlet composition at every station
-function update_syngas_return_properties(p, system, enthalpy, pressure, mass_fractions; temperature_guess = 900.0)
+function update_syngas_return_properties!(p, system, enthalpy, pressure, mass_fractions; temperature_guess = 900.0)
     temperature = reforming_gas_temperature(mass_fractions, enthalpy; temperature_guess = temperature_guess)
 
     p.syngas_return_temperature = temperature
@@ -45,13 +45,14 @@ function update_syngas_return_properties(p, system, enthalpy, pressure, mass_fra
     p.syngas_return_kinematic_viscosity = p.syngas_return_viscosity / p.syngas_return_density
     p.syngas_return_k = reforming_gas_thermal_conductivity(mass_fractions, temperature, p)
     p.syngas_return_prandtl = p.syngas_return_cp * p.syngas_return_viscosity / p.syngas_return_k
+    p.syngas_return_Re = p.syngas_return_section_inlet_mass_flux * syngas_return_station.hydraulic_diameter / p.syngas_return_kinematic_viscosity
     p.syngas_return_molecular_weights = reforming_gas_molecular_weight(mass_fractions)
 
     return nothing
 end
 
 # The flue gas is fully burnt, so its composition is fixed by p.fuel_mass_flow and p.air_mass_flow
-function update_flue_gas_properties(p, system, enthalpy, pressure; temperature_guess = 1500.0)
+function update_flue_gas_properties!(p, system, enthalpy, pressure; temperature_guess = 1500.0)
     mass_fractions = combustion_product_mass_fractions(p)
 
     temperature = combustion_gas_temperature(mass_fractions, enthalpy; temperature_guess = temperature_guess)
