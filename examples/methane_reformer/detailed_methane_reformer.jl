@@ -149,7 +149,8 @@ properties = ComponentVector(
     insulation_wall_thickness = 70.0u"mm", # 70 mm seems reasonable, I'm not optimizing it, so we'll probably adjust it later manually
     # make the insulation radius just the flue gas pipe's inner radius + sleeve_wall_thickness + insulation_wall_thickness
 
-    expected_flue_gas_max_wall_temperature = 1173.15u"K",
+    # This is not a hard limit, just an estimate that we use for initial sizing, change it if you want to
+    guessed_flue_gas_max_wall_temperature = 1173.15u"K",
 
     # Temperature of combustor reactants before they combust
     combustor_inlet_temperature = 293.0u"K", 
@@ -767,20 +768,20 @@ function size_initial_reformer_flue_gas_wall_thickness_larson_miller(p, system)
     a1 = -4135
     C = 9.85
 
-    average_rupture_stress = 10^((p.expected_flue_gas_max_wall_temperature * (C + log10(p.design_life)) - a0) / a1)
+    average_rupture_stress = 10^((p.guessed_flue_gas_max_wall_temperature * (C + log10(p.design_life)) - a0) / a1)
     allowable_stress = 0.8 * average_rupture_stress
 
     pressure_ratio = (allowable_stress + pressure_difference) / (allowable_stress - pressure_difference)
     p.reformer_flue_gas_wall_thickness = reformer_inner_radius * (sqrt(pressure_ratio) - 1) + corrosion_allowance
 
-    # Later we have to make sure that the syngas wall temperature is below the expected_flue_gas_max_wall_temperature
+    # Later we have to make sure that the syngas wall temperature is below the guessed_flue_gas_max_wall_temperature
     # we also have to check that the wall can handle the thermal stress
 end
 
 function size_detailed_reformer_flue_gas_wall_thickness(p, system)
-    # Find the highest flue gas temperature and make sure that it's below p.expected_flue_gas_max_wall_temperature
-    if p.measured_flue_gas_max_wall_temperature > p.expected_flue_gas_max_wall_temperature
-        @warn "measured_flue_gas_max_wall_temperature ($(p.measured_flue_gas_max_wall_temperature) K) was higher than the expected_flue_gas_max_wall_temperature ($(p.expected_flue_gas_max_wall_temperature) K)"
+    # Find the highest flue gas temperature and make sure that it's below p.guessed_flue_gas_max_wall_temperature
+    if p.measured_flue_gas_max_wall_temperature > p.guessed_flue_gas_max_wall_temperature
+        @warn "measured_flue_gas_max_wall_temperature ($(p.measured_flue_gas_max_wall_temperature) K) was higher than the guessed_flue_gas_max_wall_temperature ($(p.guessed_flue_gas_max_wall_temperature) K)"
     end
 
     # Then we'd have to evaluate the thermal stress at each reformer-flue_gas station to make sure that it doesn't exceed 310S's yield strength
