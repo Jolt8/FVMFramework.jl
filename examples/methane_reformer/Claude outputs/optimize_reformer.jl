@@ -6,11 +6,14 @@ Usage (from the repo root, more threads = more independent searches at once):
 
 Every search starts from a different random population. If they all end up at about the same cost, that's good evidence it's the real optimum.
 Outputs, in this folder: <name>_summary.md, _designs.csv, _stations.csv and _monte_carlo.csv
-where <name> is optimized_natural_draft or optimized_blower, with pressurized_ added when system.reward_higher_pressure_hydrogen is true
+where <name> is for example optimized_304_blower_standard_pipes: the steel, the air supply, and whether standard pipes were used
+
+With standard pipes, every set of three pipes that fits together gets its own short search. The best few sets then get a long one.
 =#
 
 include(joinpath(@__DIR__, "methane_reformer_model.jl"))
 
+using Optimization
 using OptimizationBBO
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -28,7 +31,18 @@ final_n_stations = 400 # the first search uses system.n_stations, the reported r
 system = merge(system, (reward_higher_pressure_hydrogen = parse(Bool, get(ENV, "OPT_REWARD_PRESSURE", string(system.reward_higher_pressure_hydrogen))),))
 # Same for system.air_supply: set OPT_AIR_SUPPLY to natural_draft or blower
 system = merge(system, (air_supply = Symbol(get(ENV, "OPT_AIR_SUPPLY", string(system.air_supply))),))
-output_name = (system.reward_higher_pressure_hydrogen ? "optimized_pressurized_" : "optimized_") * string(system.air_supply)
+# Same for system.steel_type: set OPT_STEEL to 304 or 310
+#system = merge(system, (steel_type = parse(Int, get(ENV, "OPT_STEEL", string(system.steel_type))),))
+system = merge(system, (steel_type = 310,))
+
+# true: only use standard pipes, and find the best set. false: any diameter
+#use_standard_pipes = parse(Bool, get(ENV, "OPT_STANDARD_PIPES", "true"))
+use_standard_pipes = true
+allowed_pipe_schedules = ("10S", "5S") # add "5S" or "40S" to try those too, it gets slower with every one
+n_pipe_sets_refined = 4
+evaluations_per_pipe_set = evaluations_per_search ÷ 3
+
+output_name = (system.reward_higher_pressure_hydrogen ? "optimized_pressurized_" : "optimized_") * "$(system.steel_type)_$(system.air_supply)" * (use_standard_pipes ? "_standard_pipes" : "")
 
 # Anything put here replaces a fixed property for the optimization, for example: overrides = (chimney_height = 3.0u"m",)
 overrides = (;)
@@ -41,12 +55,18 @@ flow_scale == 1.0 || (output_name *= "_flow_x$(flow_scale)")
 # Fix a design variable by giving it a value here, for example: fixed_design_variables = (reformer_inlet_pressure = 15.0u"bar",)
 fixed_design_variables = (;)
 
+# With standard pipes the diameters set the mass fluxes, so there is nothing to search there. The values are placeholders that get replaced
+if use_standard_pipes
+    pipe_design_variables = (:combustor_section_inlet_mass_flux, :reformer_section_inlet_superficial_mass_flux, :syngas_return_section_inlet_mass_flux)
+    fixed_design_variables = merge(fixed_design_variables, NamedTuple(name => optimized_parameters[name].guess for name in pipe_design_variables))
+end
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Search
 # ---------------------------------------------------------------------------------------------------------------------
 searched_parameters = NamedTuple(name => optimized_parameters[name] for name in keys(optimized_parameters) if !haskey(fixed_design_variables, name))
 
-base_properties = build_properties(merge(fixed_properties, overrides), uncertainties, optimized_parameters; design = merge(map(x -> x.guess, optimized_parameters), fixed_design_variables))
+base_properties = build_properties(merge(fixed_properties, overrides), uncertainties, optimized_parameters; design = merge(map(x -> x.guess, optimized_parameters), fixed_design_variables), steel_type = system.steel_type)
 
 # The search works on logarithms, because most variables span a factor of 5 to 100
 lower_bounds = [log(strip_to_si(parameter.min)) for parameter in searched_parameters]
@@ -85,10 +105,53 @@ function run_search(seed, lower_bounds, upper_bounds, search_system, evaluations
     return solve(problem, BBO_adaptive_de_rand_1_bin_radiuslimited(); maxiters = evaluations)
 end
 
+# Every set of pipes that fits together with room for the catalyst (at least 3 mm) and the flue gas
+function find_pipe_sets(schedules)
+    names = [name for name in keys(STANDARD_PIPES) if last(split(name)) in schedules]
+    gap(inner, outer) = STANDARD_PIPES[outer].outer_diameter / 2 - STANDARD_PIPES[outer].wall_thickness - STANDARD_PIPES[inner].outer_diameter / 2
+
+    return [(syngas_return = a, reformer = b, sleeve = c) for a in names for b in names for c in names if gap(a, b) >= 0.003 && gap(b, c) >= base_properties.minimum_flue_gas_gap]
+end
+
+pipe_set_solutions = []
+
+search_time = @elapsed if use_standard_pipes
+    pipe_sets = find_pipe_sets(allowed_pipe_schedules)
+    println("Trying $(length(pipe_sets)) pipe sets with $(evaluations_per_pipe_set) designs each on $(Threads.nthreads()) threads...")
+
+    short_searches = Vector{Any}(undef, length(pipe_sets))
+    Threads.@threads :greedy for k in eachindex(pipe_sets)
+        search_system = merge(system, (pipes = pipe_sets[k],))
+        short_searches[k] = (pipes = pipe_sets[k], solution = run_search(k, lower_bounds, upper_bounds, search_system, evaluations_per_pipe_set))
+    end
+
+    append!(pipe_set_solutions, sort(short_searches, by = search -> search.solution.objective))
+end
+
+refined_sets = first(pipe_set_solutions, n_pipe_sets_refined)
+searched_pipes = use_standard_pipes ? [refined_sets[mod1(k, length(refined_sets))].pipes for k in 1:n_searches] : fill(nothing, n_searches)
+
 println("Running $(n_searches) searches of $(evaluations_per_search) designs on $(Threads.nthreads()) threads...")
+
+search_time += @elapsed if use_standard_pipes
+    # Long searches of the best few sets, two or more each
+    long_searches = Vector{Any}(undef, n_searches)
+    Threads.@threads :greedy for k in 1:n_searches
+        search_system = merge(system, (n_stations = refined_n_stations, pipes = searched_pipes[k]))
+        long_searches[k] = (pipes = searched_pipes[k], solution = run_search(100 + k, lower_bounds, upper_bounds, search_system, evaluations_per_search))
+    end
+    sort!(long_searches, by = search -> search.solution.objective)
+
+    # Keep the best search of each set
+    best_of_each = [first(filter(search -> search.pipes == pipes, long_searches)) for pipes in unique(search.pipes for search in long_searches)]
+    first_solutions = [search.solution for search in long_searches]
+    solutions = Any[search.solution for search in best_of_each]
+    solution_pipes = Any[search.pipes for search in best_of_each]
+end
+
 refined_system = merge(system, (n_stations = refined_n_stations,))
 
-search_time = @elapsed begin
+search_time += @elapsed if !use_standard_pipes
     # First: independent searches over everything
     first_solutions = Vector{Any}(undef, n_searches)
     Threads.@threads :greedy for k in 1:n_searches
@@ -108,10 +171,15 @@ search_time = @elapsed begin
 end
 println("Done in $(round(search_time, digits = 1)) s")
 
-sort!(solutions, by = solution -> solution.objective)
+if !use_standard_pipes
+    sort!(solutions, by = solution -> solution.objective)
+    solution_pipes = fill(nothing, length(solutions))
+end
 
-final_system = merge(system, (n_stations = final_n_stations,))
-final_designs = [run_design(properties_from_search_variables(solution.u), final_system) for solution in solutions]
+final_systems = [merge(system, (n_stations = final_n_stations, pipes = pipes)) for pipes in solution_pipes]
+final_designs = [run_design(properties_from_search_variables(solutions[k].u), final_systems[k]) for k in eachindex(solutions)]
+
+pipe_set_name(pipes) = pipes === nothing ? "any" : join(values(pipes), " / ")
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Report
@@ -123,20 +191,28 @@ display_units = (
 )
 
 report = IOBuffer()
-println(report, "# Optimized reformer ($(system.reward_higher_pressure_hydrogen ? "hydrogen delivered at $(base_properties.desired_outlet_pressure / 1e5) bar" : "hydrogen at any pressure"), $(system.air_supply), $(@sprintf("%.3g", 1000 * base_properties.reformed_methane_mass_flow)) g/s of methane)\n")
-println(report, "$(n_searches) searches of $(evaluations_per_search) designs over the full ranges, then $(n_searches) of $(refined_evaluations_per_search) around the best one, $(round(Int, search_time)) s. Results use $(final_n_stations) stations.\n")
-println(report, "Objectives of the independent full range searches: ", join([@sprintf("%.3f", solution.objective) for solution in first_solutions], ", "), ".\n")
+println(report, "# Optimized reformer ($(system.steel_type) stainless, $(system.reward_higher_pressure_hydrogen ? "hydrogen delivered at $(base_properties.desired_outlet_pressure / 1e5) bar" : "hydrogen at any pressure"), $(system.air_supply), $(@sprintf("%.3g", 1000 * base_properties.reformed_methane_mass_flow)) g/s of methane)\n")
+use_standard_pipes ? println(report, "$(length(pipe_set_solutions)) sets of standard pipes with $(evaluations_per_pipe_set) designs each, then $(n_searches) searches of $(evaluations_per_search) over the best $(length(solutions)), $(round(Int, search_time)) s. Results use $(final_n_stations) stations.\n") : println(report, "$(n_searches) searches of $(evaluations_per_search) designs over the full ranges, then $(n_searches) of $(refined_evaluations_per_search) around the best one, $(round(Int, search_time)) s. Results use $(final_n_stations) stations.\n")
+println(report, "Objectives of the independent searches: ", join([@sprintf("%.3f", solution.objective) for solution in first_solutions], ", "), ".\n")
 
-println(report, "## Refined searches\n\n| Search | Objective | Cost (USD/kg H2) | Conversion (%) | Peak tube wall (°C) |\n|---|---|---|---|---|")
+println(report, "## Best designs\n\n| Design | Pipes (return / reformer / sleeve) | Length (mm) | Bed gap (mm) | Flue gas gap (mm) | Catalyst sieve (mm) | Objective | Cost (USD/kg H2) | Conversion (%) | Peak tube wall (°C) |\n|---|---|---|---|---|---|---|---|---|---|")
 for (k, design) in enumerate(final_designs)
     if design.results === nothing
-        println(report, "| $k | $(@sprintf("%.4f", solutions[k].objective)) | $(design.message) | | |")
+        println(report, "| $k | $(pipe_set_name(solution_pipes[k])) | | | | | $(@sprintf("%.4f", solutions[k].objective)) | $(design.message) | | |")
     else
-        println(report, @sprintf("| %d | %.4f | %.4f | %.1f | %.0f |", k, solutions[k].objective, design.results.cost_per_kg_hydrogen, 100 * design.results.methane_conversion, design.results.peak_tube_wall_temperature - 273.15))
+        println(report, @sprintf("| %d | %s | %.0f | %.1f | %.1f | %.2f | %.4f | %.4f | %.1f | %.0f |", k, pipe_set_name(solution_pipes[k]), 1e3 * design.p.total_reactor_length, 1e3 * design.p.reformer_gap, 1e3 * design.p.flue_gas_annulus_gap, 1e3 * design.p.catalyst_sieve_diameter, solutions[k].objective, design.results.cost_per_kg_hydrogen, 100 * design.results.methane_conversion, design.results.peak_tube_wall_temperature - 273.15))
     end
 end
 
 println(report, "\nObjective = cost + penalties. If it's clearly above the cost, that search never found a design inside every limit.\n")
+
+if use_standard_pipes
+    println(report, "## Every pipe set, short searches\n\nAn objective well above 3 means no design with those pipes met every limit.\n\n| Pipes (return / reformer / sleeve) | Objective |\n|---|---|")
+    for search in first(pipe_set_solutions, 15)
+        println(report, "| $(pipe_set_name(search.pipes)) | $(@sprintf("%.3f", search.solution.objective)) |")
+    end
+    println(report)
+end
 
 println(report, "## Best design variables\n\n| Variable | Min | Best | Max | Unit | |\n|---|---|---|---|---|---|")
 for (i, name) in enumerate(keys(searched_parameters))
@@ -146,24 +222,29 @@ for (i, name) in enumerate(keys(searched_parameters))
 end
 
 println(report, "\n## Best design\n")
-println(report, design_report(final_designs[1], final_system))
+if final_designs[1].results !== nothing
+    println(report, "### Cut list\n")
+    println(report, cut_list(final_designs[1], final_systems[1]))
+end
+println(report, design_report(final_designs[1], final_systems[1]))
 
-for k in 1:min(n_designs_for_monte_carlo, n_searches)
+for k in 1:min(n_designs_for_monte_carlo, length(solutions))
     final_designs[k].results === nothing && continue
 
     # The coarser grid is accurate enough for spreads and 4x faster
-    monte_carlo = run_monte_carlo(run_design(properties_from_search_variables(solutions[k].u), system), system, uncertainties; n_samples = n_monte_carlo_samples)
+    coarse_system = merge(system, (pipes = solution_pipes[k],))
+    monte_carlo = run_monte_carlo(run_design(properties_from_search_variables(solutions[k].u), coarse_system), coarse_system, uncertainties; n_samples = n_monte_carlo_samples)
 
-    println(report, "\n## Monte Carlo, design $k\n")
+    println(report, "\n## Monte Carlo, design $k: $(pipe_set_name(solution_pipes[k]))\n")
     println(report, monte_carlo_report(monte_carlo, final_designs[k].p, system))
 
     k == 1 && write_monte_carlo_csv(joinpath(@__DIR__, output_name * "_monte_carlo.csv"), monte_carlo)
 end
 
 open(joinpath(@__DIR__, output_name * "_designs.csv"), "w") do io
-    println(io, "search,objective,", join(keys(searched_parameters), ","))
+    println(io, "search,pipes,objective,", join(keys(searched_parameters), ","))
     for (k, solution) in enumerate(solutions)
-        println(io, k, ",", solution.objective, ",", join(exp.(solution.u), ","))
+        println(io, k, ",", pipe_set_name(solution_pipes[k]), ",", solution.objective, ",", join(exp.(solution.u), ","))
     end
 end
 

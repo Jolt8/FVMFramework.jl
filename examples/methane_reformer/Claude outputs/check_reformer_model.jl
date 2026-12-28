@@ -7,7 +7,10 @@ include(joinpath(@__DIR__, "methane_reformer_model.jl"))
 
 using Test
 
-nominal_properties() = build_properties(fixed_properties, uncertainties, optimized_parameters)
+# A fixed methane flow, so the checks keep working when the one in the model file changes
+# Same for the steel and the pipes
+system = merge(system, (steel_type = 310, pipes = nothing))
+nominal_properties(; steel_type = 310) = build_properties(merge(fixed_properties, (reformed_methane_mass_flow = 3.5e-4u"kg/s",)), uncertainties, optimized_parameters; steel_type = steel_type)
 
 function atoms(mass_fractions) # mol per kg of gas
     n = NamedTuple(name => mass_fractions[name] / REFORMING_SPECIES_DATA[name].molecular_weight for name in REFORMING_SPECIES_NAMES)
@@ -125,11 +128,47 @@ design.results === nothing && error("the starting design does not solve: $(desig
             p = nominal_properties()
             p.reformer_pipe_inner_radius = 0.015
             p.corrosion_allowance = 0.0
+            p.creep_design_life = 10_000 * 3600.0
             p.minimum_reformer_wall_thickness = 0.0
             p.reformer_inlet_pressure = p.ambient_pressure + pressure_difference_bar * 1e5
             size_reformer_wall_thickness!(p, system)
             @test 1000 * p.reformer_flue_gas_wall_thickness ≈ expected_mm atol = 0.01
         end
+    end
+
+    @testset "Reference: 304 minimum rupture strengths (Idaho National Laboratory)" begin
+        p = nominal_properties(; steel_type = 304)
+        p.rupture_stress_fraction = 1.0
+        for (temperature_C, hours, expected_MPa) in ((750, 100, 65.95), (800, 100, 44.17), (800, 300, 35.16), (800, 1000, 27.12), (825, 300, 28.14))
+            p.guessed_flue_gas_max_wall_temperature = temperature_C + 273.15
+            p.creep_design_life = hours * 3600.0
+            @test allowable_creep_stress(p) / 1e6 ≈ expected_MPa rtol = 0.08
+        end
+    end
+
+    @testset "Standard pipes end up with exactly their own dimensions" begin
+        pipe_system = merge(system, (pipes = (syngas_return = "3 10S", reformer = "4 10S", sleeve = "5 10S"),))
+        p = nominal_properties()
+        stations, geometry = size_reformer!(p, pipe_system)
+        @test stations !== nothing
+        @test 2000 * p.syngas_return_pipe_outer_radius ≈ 88.9
+        @test 2000 * p.reformer_pipe_inner_radius ≈ 114.3 - 2 * 3.05
+        @test 2000 * p.reformer_pipe_outer_radius ≈ 114.3
+        @test 2000 * p.sleeve_inner_radius ≈ 141.3 - 2 * 3.40
+
+        # Pipes that can't go inside each other are rejected instead of crashing
+        stations, geometry = size_reformer!(nominal_properties(), merge(system, (pipes = (syngas_return = "4 10S", reformer = "4 10S", sleeve = "5 10S"),)))
+        @test stations === nothing
+        @test geometry.violation > 0
+    end
+
+    @testset "The creep life only affects the walls, the running time only affects the cost" begin
+        p = nominal_properties()
+        p.economic_running_time /= 2
+        halved = run_design(p, system)
+        @test halved.results.methane_conversion ≈ design.results.methane_conversion
+        @test halved.results.cost_per_kg_hydrogen > design.results.cost_per_kg_hydrogen
+        @test halved.p.end_cap_thickness == design.p.end_cap_thickness
     end
 
     @testset "Compression: 0.34 kWh/kg * ln(P2 / P1) / efficiency, and only when it's switched on" begin

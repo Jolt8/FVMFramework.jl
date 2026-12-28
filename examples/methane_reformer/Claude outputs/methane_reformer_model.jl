@@ -26,6 +26,9 @@ using Printf
 using Random
 using Statistics
 
+# system.steel_type picks the alloy and system.pipes the standard pipe sizes. Both have to reach build_properties and run_design:
+#     p = build_properties(...; steel_type = my_system.steel_type)
+
 const REFORMER_FOLDER = dirname(@__DIR__)
 
 include(joinpath(REFORMER_FOLDER, "llm_developed_helper_scripts", "combustion_gas_properties.jl"))
@@ -40,6 +43,13 @@ const GRAVITY = 9.81 # [m/s^2]
 # =====================================================================================================================
 
 system = (
+    steel_type = 304, # 304 or 310 (310S). Sets every steel property, the wall temperature limits and the price, see STEELS below
+
+    # The three concentric pipes. Give standard pipes from STANDARD_PIPES, for example:
+    #     pipes = (syngas_return = "2 10S", reformer = "2-1/2 10S", sleeve = "3-1/2 10S")
+    # or nothing, to let the three mass fluxes set any diameter. With standard pipes the mass fluxes are results, so those design variables are ignored
+    pipes = nothing,
+
     n_stations = 100, # straight section: the bed, syngas return and flue gas share these
     n_endcap_stations = 2, # end region beside the grate
     n_cone_passage_stations = 10,
@@ -100,7 +110,9 @@ uncertainties = (
 fixed_properties = (
     # --- Main sizing parameter ---
     reformed_methane_mass_flow = 1.25e-4u"kg/s",
-    design_life = 10_000.0u"hr", # used for creep AND as the running time the equipment cost is spread over
+    # Two separate times: this is a research reactor that will run for 200 hours at most, but its economics are worked out as if it were a commercial one
+    creep_design_life = 200.0u"hr", # the walls are sized for this
+    economic_running_time = 10_000.0u"hr", # the equipment cost is spread over this. It assumes the same reactor lasts that long
     reference_methane_conversion = 0.8, # only scales the fuel flow, the real conversion is a result
 
     # --- Feed ---
@@ -114,16 +126,9 @@ fixed_properties = (
     insulation_wall_thickness = 70.0u"mm",
     corrosion_allowance = 0.5u"mm", # ESTIMATE for oxidation, metal dusting and thickness tolerance over 10 000 h, no long term 900 °C data found
     minimum_reformer_wall_thickness = 1.5u"mm", # ESTIMATE: thinner tube is hard to weld and buy
-    rupture_stress_fraction = 0.8, # allowable stress / average rupture stress
-    guessed_flue_gas_max_wall_temperature = 1173.15u"K",
-
-    # 310S: 13 W/(m*K) at 20 °C and 18.7 at 500 °C (supplier datasheets), a straight line through both is used up to 900 °C
-    wall_conductivity_at_293K = 13.0u"W/(m*K)",
-    wall_conductivity_slope = 0.0119u"W/(m*K^2)",
-    wall_density = 7900.0u"kg/m^3",
-    wall_elastic_modulus = 130.0u"GPa", # ESTIMATE at 900 °C (it's 195-200 GPa cold)
-    wall_thermal_expansion = 18.3e-6u"1/K", # Aperam 310S, mean from 20 to 1000 °C
+    rupture_stress_fraction = 0.8, # allowable stress / rupture stress
     wall_poissons_ratio = 0.30,
+    # guessed_flue_gas_max_wall_temperature and the other steel properties depend on the alloy, so they're in STEELS
 
     # K-23 insulating firebrick: 0.16 at 538 °C and 0.20 at 815 °C (Morgan), the high end is used to cover the joints
     insulation_conductivity = 0.20u"W/(m*K)",
@@ -154,7 +159,7 @@ fixed_properties = (
     flame_holder_open_area_fraction = 0.5,
     flame_holder_discharge_coefficient = 0.7,
     maximum_flame_holder_velocity_ratio = 6.0, # ESTIMATE: hole velocity / flame speed, above this the flame risks blowing off
-    chimney_height = 2.0u"m",
+    chimney_height = 0.0u"m", # the blower does not need one (the exhaust still has to be vented outside). Natural draft needs about 3 m
     chimney_inner_diameter = 100.0u"mm",
 
     # --- Blower (only used when system.air_supply is :blower) ---
@@ -164,7 +169,9 @@ fixed_properties = (
 
     # --- Limits: the optimizer keeps the NOMINAL design inside these, Monte Carlo then shows how often they're crossed ---
     minimum_methane_conversion = 0.80,
-    maximum_sleeve_temperature = 1323.15u"K", # 1050 °C
+    # Below this the flow in the return pipe is so slow that buoyancy takes over and the heat transfer correlation no longer applies
+    # It's diameter / mass flux^2, which is proportional to buoyancy / flow, at the 90 mm and 0.3 kg/(m^2*s) that the mass flux's lower bound came from
+    maximum_return_pipe_buoyancy = 1.0, # [m^5*s^2/kg^2]
     maximum_reactor_length = 2.0u"m", # ESTIMATE: tallest tube that's still practical to build on a bench
     minimum_flue_gas_gap = 4.0u"mm", # ESTIMATE: a thinner gap needs better concentricity than a home build gets
     minimum_catalyst_diameter = 0.5u"mm",
@@ -177,7 +184,6 @@ fixed_properties = (
     steam_boiler_cost_per_watt = 100.0 / 1000.0,
     fixed_combustor_cost = 600.0,
     catalyst_cost_per_kg = 80.0,
-    fabricated_310s_cost_per_kg = 45.0, # ESTIMATE: about 8-10 USD/kg for mill pipe, multiplied up for small orders, cutting and welding
     insulation_cost_per_m3 = 4000.0, # ESTIMATE: about 7 USD per standard brick
     # SaskEnergy residential: 0.1113 delivery + 0.1264 commodity = 0.2377 CAD/m^3, at 0.0395 GJ/m^3 and 55.5 MJ/kg, 0.72 USD/CAD (the monthly fee is left out)
     natural_gas_cost_per_kg = 0.240,
@@ -199,6 +205,65 @@ fixed_properties = (
     hydrogen_compressor_cost_at_1kW = 20000.0,
 )
 
+# The alloys that system.steel_type can pick from
+#
+# Creep: T * (C + log10(hours)) = a0 + a1 * log10(stress in MPa), T in K
+STEELS = Dict(
+    310 => (
+        # Fit to published AVERAGE 310S rupture strengths, 10 000 h and 100 000 h at 700-900 °C. 200 h is an extrapolation, but to shorter times
+        creep_a0 = 21285.0, creep_a1 = -4135.0, creep_C = 9.85,
+
+        guessed_flue_gas_max_wall_temperature = 1173.15u"K", # 900 °C, where the creep data stops
+        maximum_sleeve_temperature = 1323.15u"K", # 1050 °C, the rated maximum in air
+
+        # 13 W/(m*K) at 20 °C and 18.7 at 500 °C (supplier datasheets), a straight line through both is used at higher temperatures too
+        wall_conductivity_at_293K = 13.0u"W/(m*K)",
+        wall_conductivity_slope = 0.0119u"W/(m*K^2)",
+        wall_density = 7900.0u"kg/m^3",
+        wall_elastic_modulus = 130.0u"GPa", # ESTIMATE at 900 °C (it's 195-200 GPa cold)
+        wall_thermal_expansion = 18.3e-6u"1/K", # Aperam, mean from 20 to 1000 °C
+
+        fabricated_steel_cost_per_kg = 57.0, # ESTIMATE: 310S mill pipe costs about 2.5x as much as 304, so 42 for short lengths, plus 15 for cutting and welding
+    ),
+    304 => (
+        # Fit (-3% to +7%) to the MINIMUM 304H rupture strengths tabulated by Idaho National Laboratory, 100-10 000 h at 700-825 °C
+        # Plain 304 has no guaranteed high temperature strength. Its minimum for 304H is about the same as the average for low carbon 304L, so it's a safe choice for any 304
+        creep_a0 = 28073.9, creep_a1 = -5040.1, creep_C = 16.4548,
+
+        guessed_flue_gas_max_wall_temperature = 1073.15u"K", # 800 °C. Rolled Alloys: used up to 815 °C, slight scaling begins at about 650 °C
+        maximum_sleeve_temperature = 1143.15u"K", # 870 °C, the rated maximum in air when it's heated and cooled repeatedly
+
+        # Rolled Alloys: 16.3 W/(m*K) at 100 °C and 21.5 at 538 °C
+        wall_conductivity_at_293K = 15.3u"W/(m*K)",
+        wall_conductivity_slope = 0.0119u"W/(m*K^2)",
+        wall_density = 7890.0u"kg/m^3",
+        wall_elastic_modulus = 135.0u"GPa", # ESTIMATE at 800 °C
+        wall_thermal_expansion = 20.0e-6u"1/K", # Rolled Alloys, mean from 21 to 816 °C
+
+        fabricated_steel_cost_per_kg = 32.0, # about 17 for short lengths of schedule 10 pipe (listed at 21-42 USD/ft for 2 to 4 inch), plus 15 for cutting and welding (ESTIMATE)
+    ),
+)
+
+# Stainless pipe, ASME B36.19M: (outer diameter, wall thickness by schedule), all in mm
+const STANDARD_PIPE_TABLE = (
+    ("1", 33.4, (S5 = 1.65, S10 = 2.77, S40 = 3.38)),
+    ("1-1/4", 42.2, (S5 = 1.65, S10 = 2.77, S40 = 3.56)),
+    ("1-1/2", 48.3, (S5 = 1.65, S10 = 2.77, S40 = 3.68)),
+    ("2", 60.3, (S5 = 1.65, S10 = 2.77, S40 = 3.91)),
+    ("2-1/2", 73.0, (S5 = 2.11, S10 = 3.05, S40 = 5.16)),
+    ("3", 88.9, (S5 = 2.11, S10 = 3.05, S40 = 5.49)),
+    ("3-1/2", 101.6, (S5 = 2.11, S10 = 3.05, S40 = 5.74)),
+    ("4", 114.3, (S5 = 2.11, S10 = 3.05, S40 = 6.02)),
+    ("5", 141.3, (S5 = 2.77, S10 = 3.40, S40 = 6.55)),
+    ("6", 168.3, (S5 = 2.77, S10 = 3.40, S40 = 7.11)),
+)
+
+# "2-1/2 10S" => (outer_diameter, wall_thickness) in m
+const STANDARD_PIPES = Dict(
+    "$(size) $(schedule)S" => (outer_diameter = outer_diameter / 1000, wall_thickness = getfield(walls, Symbol("S", schedule)) / 1000)
+    for (size, outer_diameter, walls) in STANDARD_PIPE_TABLE for schedule in (5, 10, 40)
+)
+
 # Bounds changed from the logbook script are explained in each comment
 optimized_parameters = (
     # Not a limit, just the wall temperature the tube's thickness is sized for. The optimizer has to end up with a peak wall temperature at or below it
@@ -216,7 +281,7 @@ optimized_parameters = (
 
     # Was 1.0-2.0. TOTAL air: up to primary_air_ratio is premixed with the fuel and burnt, the rest is dilution air mixed in after the flame
     # It's the main way to keep the bottom of the reformer tube cool enough. Without about 2x air no design stays inside the wall temperature limit
-    excess_air_ratio = (min = 1.1, max = 3.0, guess = 2.0),
+    excess_air_ratio = (min = 1.1, max = 4.0, guess = 2.4),
 
     combustor_section_inlet_mass_flux = (min = 0.3u"kg/(m^2*s)", max = 6.0u"kg/(m^2*s)", guess = 1.2u"kg/(m^2*s)"), # flue gas annulus. The combustor tube uses the same, unless the flame needs a wider tube
 
@@ -269,9 +334,12 @@ strip_to_si(x::Number) = Float64(ustrip(upreferred(x)))
 
 """
 Puts the fixed properties, the design variables and the nominal uncertain values into one plain SI ComponentVector.
-design is a NamedTuple of design variables, by default every guess in optimized_parameters
+design is a NamedTuple of design variables, by default every guess in optimized_parameters. steel_type is by default the one in system
 """
-function build_properties(fixed_properties, uncertainties, optimized_parameters; design = map(x -> x.guess, optimized_parameters))
+function build_properties(fixed_properties, uncertainties, optimized_parameters; design = map(x -> x.guess, optimized_parameters), steel_type = system.steel_type)
+    # fixed_properties comes second, so an override of a steel property wins
+    fixed_properties = merge(STEELS[steel_type], fixed_properties)
+
     calculated = NamedTuple{CALCULATED_PROPERTY_NAMES}(ntuple(_ -> NaN, length(CALCULATED_PROPERTY_NAMES)))
 
     return ComponentVector(merge(map(strip_to_si, fixed_properties), map(strip_to_si, design), map(x -> strip_to_si(x.nominal), uncertainties), calculated))
@@ -405,32 +473,24 @@ function size_combustion_initial_inputs!(p, system)
     return nothing
 end
 
-# Larson-Miller creep fit for 310S (10 000 h and 100 000 h data at 700-900 °C)
+# Larson-Miller creep fit, with the constants of system.steel_type
 function allowable_creep_stress(p)
-    a0 = 21285.0
-    a1 = -4135.0
-    C = 9.85
+    design_life_hours = p.creep_design_life / 3600.0
 
-    design_life_hours = p.design_life / 3600.0
+    rupture_stress = 10^((p.guessed_flue_gas_max_wall_temperature * (p.creep_C + log10(design_life_hours)) - p.creep_a0) / p.creep_a1) * 1e6 # the fit is in MPa
 
-    average_rupture_stress = 10^((p.guessed_flue_gas_max_wall_temperature * (C + log10(design_life_hours)) - a0) / a1) * 1e6 # the fit is in MPa
-
-    return p.rupture_stress_fraction * average_rupture_stress
+    return p.rupture_stress_fraction * rupture_stress
 end
 
-# Average time to rupture of the finished tube at its hottest wall temperature, over the design life
+# Time to rupture of the finished tube (average strength for 310S, minimum for 304) at its hottest wall temperature, over the design life
 # The corrosion allowance is assumed to be used up. Real tubes scatter around the average by a factor of about 3-4 either way
 function creep_life_over_design_life(p, peak_wall_temperature)
-    a0 = 21285.0
-    a1 = -4135.0
-    C = 9.85
-
     remaining_thickness = p.reformer_flue_gas_wall_thickness - p.corrosion_allowance
     hoop_stress = (p.reformer_inlet_pressure - p.ambient_pressure) * (p.reformer_pipe_inner_radius + remaining_thickness / 2) / remaining_thickness
 
-    life_hours = 10^((a0 + a1 * log10(hoop_stress * 1e-6)) / peak_wall_temperature - C)
+    life_hours = 10^((p.creep_a0 + p.creep_a1 * log10(hoop_stress * 1e-6)) / peak_wall_temperature - p.creep_C)
 
-    return life_hours * 3600.0 / p.design_life
+    return life_hours * 3600.0 / p.creep_design_life
 end
 
 # Returns false when no wall thickness can hold the pressure
@@ -546,6 +606,30 @@ function size_combustor_geometry!(p, system)
     return nothing
 end
 
+# Turns the three standard pipes into wall thicknesses and mass fluxes, so the rest of the sizing works the same with or without them
+# Returns nothing, or a geometry problem when the pipes don't fit inside each other
+function use_standard_pipes!(p, system)
+    syngas_return, reformer, sleeve = STANDARD_PIPES[system.pipes.syngas_return], STANDARD_PIPES[system.pipes.reformer], STANDARD_PIPES[system.pipes.sleeve]
+
+    inner_radius(pipe) = pipe.outer_diameter / 2 - pipe.wall_thickness
+
+    bed_area = pi * (inner_radius(reformer)^2 - (syngas_return.outer_diameter / 2)^2)
+    flue_gas_area = pi * (inner_radius(sleeve)^2 - (reformer.outer_diameter / 2)^2)
+
+    if bed_area <= 0 || flue_gas_area <= 0
+        return (violation = 1.0, message = "the pipes $(join(values(system.pipes), ", ")) don't fit inside each other")
+    end
+
+    p.syngas_return_wall_thickness = syngas_return.wall_thickness
+    p.sleeve_wall_thickness = sleeve.wall_thickness
+
+    p.syngas_return_section_inlet_mass_flux = p.reformer_mass_flow / (pi * inner_radius(syngas_return)^2)
+    p.reformer_section_inlet_superficial_mass_flux = p.reformer_mass_flow / bed_area
+    p.combustor_section_inlet_mass_flux = p.combustor_mass_flow / flue_gas_area
+
+    return nothing
+end
+
 """
 Sizes all of the hardware from the design variables. Returns (stations, geometry).
 geometry.violation is 0 for a design that can be built. Otherwise stations is nothing and geometry.message says why
@@ -553,6 +637,11 @@ geometry.violation is 0 for a design that can be built. Otherwise stations is no
 function size_reformer!(p, system)
     size_smr_initial_inputs!(p, system)
     size_combustion_initial_inputs!(p, system)
+
+    if system.pipes !== nothing
+        pipe_problem = use_standard_pipes!(p, system)
+        pipe_problem === nothing || return nothing, pipe_problem
+    end
 
     # Syngas return pipe
     p.syngas_return_section_area = p.reformer_mass_flow / p.syngas_return_section_inlet_mass_flux
@@ -567,6 +656,18 @@ function size_reformer!(p, system)
     # Reformer tube wall
     if !size_reformer_wall_thickness!(p, system)
         return nothing, (violation = 1.0, message = "the pressure is higher than the tube's allowable creep stress, no wall is thick enough")
+    end
+
+    # A standard pipe comes with its wall, so the sizing above only checks that it's thick enough
+    if system.pipes !== nothing
+        pipe_wall_thickness = STANDARD_PIPES[system.pipes.reformer].wall_thickness
+
+        if p.reformer_flue_gas_wall_thickness > pipe_wall_thickness
+            violation = p.reformer_flue_gas_wall_thickness / pipe_wall_thickness - 1.0
+            return nothing, (violation = violation, message = "the reformer pipe's wall is too thin for its pressure and temperature, use a heavier schedule")
+        end
+
+        p.reformer_flue_gas_wall_thickness = pipe_wall_thickness
     end
 
     p.reformer_pipe_outer_radius = p.reformer_pipe_inner_radius + p.reformer_flue_gas_wall_thickness
@@ -1338,7 +1439,7 @@ end
 function reformer_economics(p, stations, solution, system)
     hydrogen_mass_flow = p.reformer_mass_flow * solution.syngas_outlet.mass_fractions.hydrogen
 
-    hydrogen_produced = hydrogen_mass_flow * p.design_life
+    hydrogen_produced = hydrogen_mass_flow * p.economic_running_time
 
     # --- Equipment ---
     ring_volume(inner_radius, thickness, length) = pi * ((inner_radius + thickness)^2 - inner_radius^2) * length
@@ -1353,7 +1454,7 @@ function reformer_economics(p, stations, solution, system)
     sleeve_volume = ring_volume(p.sleeve_inner_radius, p.sleeve_wall_thickness, p.total_reactor_length)
 
     steel_mass = p.wall_density * (return_pipe_volume + reformer_tube_volume + end_plates_volume + sleeve_volume)
-    steel_cost = steel_mass * p.fabricated_310s_cost_per_kg
+    steel_cost = steel_mass * p.fabricated_steel_cost_per_kg
 
     insulation_volume = ring_volume(p.insulation_inner_radius, p.insulation_wall_thickness, p.total_reactor_length)
     insulation_cost = insulation_volume * p.insulation_cost_per_m3
@@ -1381,23 +1482,23 @@ function reformer_economics(p, stations, solution, system)
 
     equipment_cost = (boiler_cost + p.fixed_combustor_cost + catalyst_cost + steel_cost + insulation_cost + chimney_cost + blower_cost) * p.equipment_cost_uncertainty + methane_compressor_cost + hydrogen_compressor_cost
 
-    # --- Running costs over the design life ---
+    # --- Running costs over economic_running_time ---
     natural_gas_cost_per_kg = p.natural_gas_cost_per_kg * p.natural_gas_cost_uncertainty
 
-    feed_cost = p.reformed_methane_mass_flow * p.design_life * natural_gas_cost_per_kg
+    feed_cost = p.reformed_methane_mass_flow * p.economic_running_time * natural_gas_cost_per_kg
 
-    fuel_cost = p.fuel_mass_flow * p.design_life * natural_gas_cost_per_kg
+    fuel_cost = p.fuel_mass_flow * p.economic_running_time * natural_gas_cost_per_kg
 
     methane_lhv_per_kg = p.methane_combustion_lhv / COMBUSTION_SPECIES_DATA.methane.molecular_weight
     boiler_gas_mass_flow = p.steam_energy_demand / (p.steam_boiler_efficiency * methane_lhv_per_kg)
-    steam_cost = boiler_gas_mass_flow * p.design_life * natural_gas_cost_per_kg
+    steam_cost = boiler_gas_mass_flow * p.economic_running_time * natural_gas_cost_per_kg
 
-    water_cost = p.reformer_inlet_steam_mass_flow * p.design_life * p.water_cost_per_kg
+    water_cost = p.reformer_inlet_steam_mass_flow * p.economic_running_time * p.water_cost_per_kg
 
-    methane_compression_cost = methane_compressor_power * p.design_life * p.electricity_cost_per_joule
-    hydrogen_compression_cost = hydrogen_compressor_power * p.design_life * p.electricity_cost_per_joule
+    methane_compression_cost = methane_compressor_power * p.economic_running_time * p.electricity_cost_per_joule
+    hydrogen_compression_cost = hydrogen_compressor_power * p.economic_running_time * p.electricity_cost_per_joule
 
-    blower_electricity_cost = get_draft_budget(p, stations, solution, system).blower_power * p.design_life * p.electricity_cost_per_joule
+    blower_electricity_cost = get_draft_budget(p, stations, solution, system).blower_power * p.economic_running_time * p.electricity_cost_per_joule
 
     total_cost = equipment_cost + blower_electricity_cost + feed_cost + fuel_cost + steam_cost + water_cost + methane_compression_cost + hydrogen_compression_cost
 
@@ -1452,7 +1553,7 @@ function get_results(p, stations, solution, system)
     return (
         cost_per_kg_hydrogen = economics.cost_per_kg_hydrogen,
         methane_conversion = methane_conversion,
-        hydrogen_kg_per_day = economics.hydrogen_produced / p.design_life * 86400,
+        hydrogen_kg_per_day = economics.hydrogen_produced / p.economic_running_time * 86400,
         peak_tube_wall_temperature = peak_tube_wall_temperature,
         creep_life_over_design_life = creep_life_over_design_life(p, peak_tube_wall_temperature),
         peak_sleeve_temperature = peak_sleeve_temperature,
@@ -1491,6 +1592,7 @@ function get_limit_violations(p, results, system)
         sleeve_temperature = over(results.peak_sleeve_temperature, p.maximum_sleeve_temperature, 500.0),
         reactor_length = over(p.total_reactor_length, p.maximum_reactor_length, p.maximum_reactor_length),
         flue_gas_gap = over(p.minimum_flue_gas_gap, p.flue_gas_annulus_gap, p.minimum_flue_gas_gap),
+        return_pipe_buoyancy = over(2 * p.syngas_return_pipe_inner_radius / p.syngas_return_section_inlet_mass_flux^2, p.maximum_return_pipe_buoyancy, p.maximum_return_pipe_buoyancy),
         catalyst_diameter = over(p.minimum_catalyst_diameter, p.effective_catalyst_diameter, p.minimum_catalyst_diameter),
         pressure_drop = over(results.reformer_pressure_drop, p.maximum_pressure_drop_fraction * p.reformer_inlet_pressure, p.reformer_inlet_pressure),
         syngas_outlet_pressure = over(p.ambient_pressure + p.minimum_syngas_outlet_gauge_pressure, results.syngas_outlet_pressure, 1e5),
@@ -1588,7 +1690,7 @@ const RESULT_LABELS = (
     methane_conversion = ("Methane conversion (%)", 100.0, 0.0),
     hydrogen_kg_per_day = ("Hydrogen (kg/day)", 1.0, 0.0),
     peak_tube_wall_temperature = ("Peak tube wall temperature (°C)", 1.0, -273.15),
-    creep_life_over_design_life = ("Average creep life / design life", 1.0, 0.0),
+    creep_life_over_design_life = ("Creep life / creep design life", 1.0, 0.0),
     peak_sleeve_temperature = ("Peak sleeve temperature (°C)", 1.0, -273.15),
     bed_outlet_temperature = ("Bed outlet temperature (°C)", 1.0, -273.15),
     syngas_outlet_temperature = ("Syngas outlet temperature (°C)", 1.0, -273.15),
@@ -1626,6 +1728,9 @@ function design_report(design, system)
     economics = reformer_economics(p, design.stations, design.solution, system)
     draft = get_draft_budget(p, design.stations, design.solution, system)
 
+    pipe_text = system.pipes === nothing ? "any diameter" : "return $(system.pipes.syngas_return), reformer $(system.pipes.reformer), sleeve $(system.pipes.sleeve)"
+    println(io, "Steel: $(system.steel_type). Pipes: $(pipe_text).\n")
+
     println(io, "### Hardware\n\n| Part | Size |\n|---|---|")
     for (label, value) in (
         ("Return pipe inner / outer diameter", @sprintf("%.1f / %.1f mm", 2e3 * p.syngas_return_pipe_inner_radius, 2e3 * p.syngas_return_pipe_outer_radius)),
@@ -1661,7 +1766,7 @@ function design_report(design, system)
     end
 
     # Equipment items are given before equipment_cost_uncertainty, which is 1 in a nominal design
-    println(io, "\n### Cost over $(round(Int, p.design_life / 3600)) h\n")
+    println(io, "\n### Cost over $(round(Int, p.economic_running_time / 3600)) h\n")
     println(io, "Shares of the main rows are of the total cost. Shares of the \"of which\" rows are of the equipment cost.\n")
     println(io, "| Item | USD | USD/kg H2 | Share | Fixed or varies with |\n|---|---|---|---|---|")
 
@@ -1671,7 +1776,7 @@ function design_report(design, system)
         ("combustor and burner", p.fixed_combustor_cost, "Fixed"),
         ("boiler, base price", p.fixed_steam_boiler_cost, "Fixed"),
         ("boiler, size dependent part", economics.boiler_cost - p.fixed_steam_boiler_cost, "Steam heat (kW)"),
-        ("310S steel, fabricated", economics.steel_cost, "Steel mass"),
+        ("$(system.steel_type) steel, fabricated", economics.steel_cost, "Steel mass"),
         ("catalyst", economics.catalyst_cost, "Catalyst mass"),
         ("insulation", economics.insulation_cost, "Insulation volume"),
         ("chimney", economics.chimney_cost, "Chimney height, not reactor size"),
@@ -1714,6 +1819,25 @@ function design_report(design, system)
     return String(take!(io))
 end
 
+# What a machine shop needs. Lengths are the working length only: whatever the top connections need has to be added
+function cut_list(design, system)
+    p = design.p
+    io = IOBuffer()
+    name(part) = system.pipes === nothing ? "–" : "NPS " * getfield(system.pipes, part)
+
+    pipe_row(label, size, inner_radius, wall_thickness, length) = println(io, @sprintf("| %s | %s | %.1f | %.2f | %.1f | %.0f |", label, size, 2e3 * (inner_radius + wall_thickness), 1e3 * wall_thickness, 2e3 * inner_radius, 1e3 * length))
+
+    println(io, "| Part ($(system.steel_type) stainless) | Size | Outer diameter (mm) | Wall (mm) | Inner diameter (mm) | Length (mm) |\n|---|---|---|---|---|---|")
+    pipe_row("Return pipe", name(:syngas_return), p.syngas_return_pipe_inner_radius, p.syngas_return_wall_thickness, p.total_reactor_length)
+    pipe_row("Reformer tube", name(:reformer), p.reformer_pipe_inner_radius, p.reformer_flue_gas_wall_thickness, p.total_reactor_length)
+    pipe_row("Sleeve", name(:sleeve), p.sleeve_inner_radius, p.sleeve_wall_thickness, p.total_reactor_length)
+    println(io, @sprintf("| Bottom end cap, flat disc | – | %.1f | %.1f thick | – | – |", 2e3 * p.reformer_pipe_outer_radius, 1e3 * p.end_cap_thickness))
+
+    println(io, @sprintf("\nGrate: the bottom %.0f mm of the return pipe is perforated, with holes smaller than the catalyst (%.1f mm sieve size).", 1e3 * p.endcap_region_length, 1e3 * p.catalyst_sieve_diameter))
+
+    return String(take!(io))
+end
+
 function monte_carlo_report(monte_carlo, p, system)
     io = IOBuffer()
     solved = findall(!isnothing, monte_carlo.results)
@@ -1734,7 +1858,7 @@ function monte_carlo_report(monte_carlo, p, system)
     percent(v) = @sprintf("%.0f%%", 100 * count(v) / n)
     println(io, "| Conversion below $(round(Int, 100 * p.minimum_methane_conversion))% | $(percent(column(:methane_conversion) .< p.minimum_methane_conversion)) |")
     println(io, "| Tube wall above its sizing temperature, $(round(Int, p.guessed_flue_gas_max_wall_temperature - 273.15)) °C | $(percent(column(:peak_tube_wall_temperature) .> p.guessed_flue_gas_max_wall_temperature)) |")
-    println(io, "| Average creep life shorter than the design life | $(percent(column(:creep_life_over_design_life) .< 1)) |")
+    println(io, "| Creep life shorter than the creep design life | $(percent(column(:creep_life_over_design_life) .< 1)) |")
     println(io, "| Sleeve above $(round(Int, p.maximum_sleeve_temperature - 273.15)) °C | $(percent(column(:peak_sleeve_temperature) .> p.maximum_sleeve_temperature)) |")
     println(io, "| Not enough draft | $(percent(column(:draft_margin) .< 0)) |")
 
