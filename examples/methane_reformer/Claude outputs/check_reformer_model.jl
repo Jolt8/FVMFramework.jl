@@ -9,7 +9,7 @@ using Test
 
 # A fixed methane flow, so the checks keep working when the one in the model file changes
 # Same for the steel and the pipes
-system = merge(system, (steel_type = 310, pipes = nothing))
+system = merge(system, (steel_type = 310, pipes = nothing, has_downstream_wgs_reactor = false))
 nominal_properties(; steel_type = 310) = build_properties(merge(fixed_properties, (reformed_methane_mass_flow = 3.5e-4u"kg/s",)), uncertainties, optimized_parameters; steel_type = steel_type)
 
 function atoms(mass_fractions) # mol per kg of gas
@@ -169,6 +169,33 @@ design.results === nothing && error("the starting design does not solve: $(desig
         @test halved.results.methane_conversion ≈ design.results.methane_conversion
         @test halved.results.cost_per_kg_hydrogen > design.results.cost_per_kg_hydrogen
         @test halved.p.end_cap_thickness == design.p.end_cap_thickness
+    end
+
+    @testset "Plug in the return pipe" begin
+        p = nominal_properties()
+        p.syngas_return_plug_diameter = 0.06
+        plugged = run_design(p, system)
+        @test abs(plugged.results.energy_imbalance) < 1e-4
+        @test pi * (p.syngas_return_pipe_inner_radius^2 - 0.03^2) ≈ p.syngas_return_section_area
+
+        # Same pipes with and without: a plug can only bring more heat back
+        pipe_system = merge(system, (pipes = (syngas_return = "3 10S", reformer = "4 10S", sleeve = "5 10S"),))
+        without_plug, with_plug = nominal_properties(), nominal_properties()
+        with_plug.syngas_return_plug_diameter = 0.07
+        heat_back(d) = sum(station.heat_from_syngas for station in d.stations.reformer)
+        @test heat_back(run_design(with_plug, pipe_system)) > heat_back(run_design(without_plug, pipe_system))
+    end
+
+    @testset "Downstream WGS reactor ends up at equilibrium" begin
+        wgs_system = merge(system, (has_downstream_wgs_reactor = true,))
+        p = copy(design.p)
+        p.wgs_approach_to_equilibrium = 1.0
+        Y = design.solution.syngas_outlet.mass_fractions
+        x = downstream_wgs_extent(p, Y, wgs_system)
+        n = NamedTuple(name => p.reformer_mass_flow * Y[name] / REFORMING_SPECIES_DATA[name].molecular_weight for name in REFORMING_SPECIES_NAMES)
+        @test 0 < x < min(n.carbon_monoxide, n.water)
+        @test (n.carbon_dioxide + x) * (n.hydrogen + x) / ((n.carbon_monoxide - x) * (n.water - x)) ≈ wgs_equilibrium_constant(p.wgs_outlet_temperature) rtol = 1e-9
+        @test downstream_wgs_extent(p, Y, system) == 0
     end
 
     @testset "Compression: 0.34 kWh/kg * ln(P2 / P1) / efficiency, and only when it's switched on" begin

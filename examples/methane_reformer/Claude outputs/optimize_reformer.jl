@@ -33,7 +33,7 @@ system = merge(system, (reward_higher_pressure_hydrogen = parse(Bool, get(ENV, "
 system = merge(system, (air_supply = Symbol(get(ENV, "OPT_AIR_SUPPLY", string(system.air_supply))),))
 # Same for system.steel_type: set OPT_STEEL to 304 or 310
 #system = merge(system, (steel_type = parse(Int, get(ENV, "OPT_STEEL", string(system.steel_type))),))
-system = merge(system, (steel_type = parse(Int, get(ENV, "OPT_STEEL", "310")),)) # change the 310 here when running it without OPT_STEEL
+system = merge(system, (steel_type = parse(Int, get(ENV, "OPT_STEEL", "304")),)) # change the 310 here when running it without OPT_STEEL
 
 # true: only use standard pipes, and find the best set. false: any diameter
 #use_standard_pipes = parse(Bool, get(ENV, "OPT_STANDARD_PIPES", "true"))

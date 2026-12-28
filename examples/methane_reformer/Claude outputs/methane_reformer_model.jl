@@ -58,6 +58,9 @@ system = (
     # true: the hydrogen has to be delivered at desired_outlet_pressure, so the cost includes a compressor (hardware and electricity) from the syngas outlet pressure up to it
     # false: hydrogen is worth the same at any pressure
     reward_higher_pressure_hydrogen = false,
+    # true: a water-gas shift reactor comes after the reformer, so the CO in the syngas counts as the hydrogen it will turn into
+    # false: only the hydrogen that leaves the reformer counts, which makes the optimizer pay for doing the shift inside the reformer
+    has_downstream_wgs_reactor = true,
     # Hardware only, its electricity is always counted. The feed still has to get from household gas pressure to the inlet pressure somehow
     include_methane_compressor_cost = false,
     solver_temperature_tolerance = 1e-4, # [K], largest change of any station temperature between passes
@@ -116,12 +119,21 @@ fixed_properties = (
     reference_methane_conversion = 0.8, # only scales the fuel flow, the real conversion is a result
 
     # --- Feed ---
-    reformer_steam_inlet_temperature = 773.15u"K",
+    #reformer_steam_inlet_temperature = 773.15u"K",
+    reformer_steam_inlet_temperature = 150.0u"°C",
     reformer_methane_inlet_temperature = 293.0u"K",
     boiler_water_inlet_temperature = 288.0u"K",
 
+    # --- Downstream water-gas shift reactor (only used when system.has_downstream_wgs_reactor is true). Its own cost isn't in the model ---
+    wgs_outlet_temperature = 573.15u"K", # ESTIMATE: 300 °C, for a single reactor with a copper or medium temperature catalyst
+    wgs_approach_to_equilibrium = 0.90, # ESTIMATE: how much of the way to equilibrium it gets
+
     # --- Walls ---
     syngas_return_wall_thickness = 1.0u"mm",
+    # A closed cylinder down the middle of the return pipe, 0 for none. It squeezes the syngas into a thin ring against the wall
+    # It must be vented or solid: gas sealed inside would build up pressure as it heats
+    syngas_return_plug_diameter = 60.3u"mm",
+    syngas_return_plug_wall_thickness = 1.65u"mm", # only used for its cost
     sleeve_wall_thickness = 1.5u"mm",
     insulation_wall_thickness = 70.0u"mm",
     corrosion_allowance = 0.5u"mm", # ESTIMATE for oxidation, metal dusting and thickness tolerance over 10 000 h, no long term 900 °C data found
@@ -616,14 +628,16 @@ function use_standard_pipes!(p, system)
     bed_area = pi * (inner_radius(reformer)^2 - (syngas_return.outer_diameter / 2)^2)
     flue_gas_area = pi * (inner_radius(sleeve)^2 - (reformer.outer_diameter / 2)^2)
 
-    if bed_area <= 0 || flue_gas_area <= 0
+    syngas_return_area = pi * (inner_radius(syngas_return)^2 - (p.syngas_return_plug_diameter / 2)^2)
+
+    if bed_area <= 0 || flue_gas_area <= 0 || syngas_return_area <= 0
         return (violation = 1.0, message = "the pipes $(join(values(system.pipes), ", ")) don't fit inside each other")
     end
 
     p.syngas_return_wall_thickness = syngas_return.wall_thickness
     p.sleeve_wall_thickness = sleeve.wall_thickness
 
-    p.syngas_return_section_inlet_mass_flux = p.reformer_mass_flow / (pi * inner_radius(syngas_return)^2)
+    p.syngas_return_section_inlet_mass_flux = p.reformer_mass_flow / syngas_return_area
     p.reformer_section_inlet_superficial_mass_flux = p.reformer_mass_flow / bed_area
     p.combustor_section_inlet_mass_flux = p.combustor_mass_flow / flue_gas_area
 
@@ -645,7 +659,7 @@ function size_reformer!(p, system)
 
     # Syngas return pipe
     p.syngas_return_section_area = p.reformer_mass_flow / p.syngas_return_section_inlet_mass_flux
-    p.syngas_return_pipe_inner_radius = sqrt(p.syngas_return_section_area / pi)
+    p.syngas_return_pipe_inner_radius = sqrt(p.syngas_return_section_area / pi + (p.syngas_return_plug_diameter / 2)^2)
     p.syngas_return_pipe_outer_radius = p.syngas_return_pipe_inner_radius + p.syngas_return_wall_thickness
 
     # Catalyst bed
@@ -720,6 +734,9 @@ function update_reformer_properties!(p, system, temperature, pressure, mass_frac
     return nothing
 end
 
+# The pipe's inner diameter, or twice the gap when there's a plug
+syngas_return_hydraulic_diameter(p) = 2 * p.syngas_return_pipe_inner_radius - p.syngas_return_plug_diameter
+
 function update_syngas_return_properties!(p, system, temperature, pressure, mass_fractions)
     p.syngas_return_density = reforming_gas_density(mass_fractions, temperature, pressure)
     p.syngas_return_cp = reforming_gas_cp(mass_fractions, temperature)
@@ -728,7 +745,7 @@ function update_syngas_return_properties!(p, system, temperature, pressure, mass
     p.syngas_return_prandtl = p.syngas_return_cp * p.syngas_return_viscosity / p.syngas_return_k
 
     # Mass flux * diameter / DYNAMIC viscosity
-    p.syngas_return_Re = p.syngas_return_section_inlet_mass_flux * 2 * p.syngas_return_pipe_inner_radius / p.syngas_return_viscosity
+    p.syngas_return_Re = p.syngas_return_section_inlet_mass_flux * syngas_return_hydraulic_diameter(p) / p.syngas_return_viscosity
 
     return nothing
 end
@@ -903,12 +920,19 @@ wall_conductivity(p, temperature) = p.wall_conductivity_at_293K + p.wall_conduct
 function syngas_return_heat_transfer_coefficient(p, system, syngas_return_station, syngas_temperature, syngas_pressure, syngas_mass_fractions, wall_temperature)
     update_syngas_return_properties!(p, system, syngas_temperature, syngas_pressure, syngas_mass_fractions)
 
-    diameter = 2 * p.syngas_return_pipe_inner_radius
+    diameter = syngas_return_hydraulic_diameter(p)
+    plug_radius_ratio = p.syngas_return_plug_diameter / (2 * p.syngas_return_pipe_inner_radius)
 
     # Fit is only valid above x* = 0.0005
     dimensionless_distance = max(syngas_return_station.distance_from_inlet / (diameter * p.syngas_return_Re * p.syngas_return_prandtl), 0.0005)
 
     laminar_nusselt = 3.657 + 6.874 * (1000 * dimensionless_distance)^-0.488 * exp(-57.2 * dimensionless_distance)
+
+    if plug_radius_ratio > 0
+        # A ring instead of a pipe, both walls exchanging heat: the same correlation as the flue gas annulus
+        developed_nusselt = 3.66 + (4 - 0.102 / (plug_radius_ratio + 0.02)) * plug_radius_ratio^0.04
+        laminar_nusselt = developed_nusselt * (1 + 1.880 * (1000 * dimensionless_distance)^-0.488 * exp(-57.2 * dimensionless_distance))
+    end
 
     convection_coefficient = blended_nusselt_number(laminar_nusselt, p.syngas_return_Re, p.syngas_return_prandtl) * p.syngas_return_k / diameter
 
@@ -917,7 +941,21 @@ function syngas_return_heat_transfer_coefficient(p, system, syngas_return_statio
 
     radiation_coefficient = gas_radiation_coefficient(p, syngas_temperature, wall_temperature, radiating_partial_pressure, diameter)
 
-    return (convection_coefficient + radiation_coefficient) * p.syngas_return_heat_transfer_uncertainty
+    # The gas also heats the plug, which has nowhere to send that heat except by radiating it to the pipe wall
+    # At its own balance: convection_coefficient * (T_syngas - T_plug) = plug_radiation * (T_plug - T_wall)
+    plug_coefficient = 0.0
+
+    if plug_radius_ratio > 0
+        plug_temperature = (syngas_temperature + wall_temperature) / 2
+
+        for _ in 1:20
+            plug_radiation = STEFAN_BOLTZMANN * (plug_temperature^2 + wall_temperature^2) * (plug_temperature + wall_temperature) / (1 / p.wall_emissivity + plug_radius_ratio * (1 / p.wall_emissivity - 1))
+            plug_temperature = (convection_coefficient * syngas_temperature + plug_radiation * wall_temperature) / (convection_coefficient + plug_radiation)
+            plug_coefficient = plug_radius_ratio / (1 / convection_coefficient + 1 / plug_radiation) # per area of pipe wall
+        end
+    end
+
+    return (convection_coefficient + radiation_coefficient + plug_coefficient) * p.syngas_return_heat_transfer_uncertainty
 end
 
 """
@@ -1057,9 +1095,12 @@ function grate_pressure_drop(p, system, temperature, pressure, mass_fractions)
 end
 
 function syngas_return_pressure_drop(p, system, syngas_return_station)
-    friction_factor = darcy_friction_factor(p.syngas_return_Re) # Churchill: smooth through laminar and turbulent
+    a = p.syngas_return_plug_diameter / (2 * p.syngas_return_pipe_inner_radius)
+    laminar_friction_constant = a > 0 ? 64 * (1 - a)^2 / (1 + a^2 + (1 - a^2) / log(a)) : 64.0 # f * Re of a ring or a pipe
 
-    return friction_factor * syngas_return_station.length / (2 * p.syngas_return_pipe_inner_radius) * p.syngas_return_section_inlet_mass_flux^2 / (2 * p.syngas_return_density)
+    friction_factor = darcy_friction_factor(p.syngas_return_Re; laminar_friction_constant = laminar_friction_constant) # Churchill: smooth through laminar and turbulent
+
+    return friction_factor * syngas_return_station.length / syngas_return_hydraulic_diameter(p) * p.syngas_return_section_inlet_mass_flux^2 / (2 * p.syngas_return_density)
 end
 
 function flue_gas_pressure_drop(p, system, flue_gas_station)
@@ -1436,8 +1477,30 @@ end
 # 10. ECONOMICS
 # =====================================================================================================================
 
+"""
+CO converted to hydrogen in the downstream WGS reactor [mol/s]: CO + H2O -> CO2 + H2
+Equilibrium at its outlet temperature, times the approach. With little steam left in the syngas the equilibrium itself is poor, so steam still has a value
+"""
+function downstream_wgs_extent(p, mass_fractions, system)
+    system.has_downstream_wgs_reactor || return 0.0
+
+    moles(species) = p.reformer_mass_flow * mass_fractions[species] / REFORMING_SPECIES_DATA[species].molecular_weight
+    CO, H2O, CO2, H2 = moles(:carbon_monoxide), moles(:water), moles(:carbon_dioxide), moles(:hydrogen)
+
+    K = wgs_equilibrium_constant(p.wgs_outlet_temperature)
+
+    # (CO2 + x) * (H2 + x) = K * (CO - x) * (H2O - x), as a quadratic a*x^2 + b*x + c = 0. The smaller root is the physical one
+    a = K - 1
+    b = -(K * (CO + H2O) + CO2 + H2)
+    c = K * CO * H2O - CO2 * H2
+
+    equilibrium_extent = 2 * c / (-b + sqrt(b^2 - 4 * a * c))
+
+    return max(0.0, equilibrium_extent) * p.wgs_approach_to_equilibrium
+end
+
 function reformer_economics(p, stations, solution, system)
-    hydrogen_mass_flow = p.reformer_mass_flow * solution.syngas_outlet.mass_fractions.hydrogen
+    hydrogen_mass_flow = p.reformer_mass_flow * solution.syngas_outlet.mass_fractions.hydrogen + downstream_wgs_extent(p, solution.syngas_outlet.mass_fractions, system) * REFORMING_SPECIES_DATA.hydrogen.molecular_weight
 
     hydrogen_produced = hydrogen_mass_flow * p.economic_running_time
 
@@ -1453,7 +1516,9 @@ function reformer_economics(p, stations, solution, system)
     end_plates_volume = 2 * pi * p.reformer_pipe_outer_radius^2 * p.end_cap_thickness # bottom cap and top flange
     sleeve_volume = ring_volume(p.sleeve_inner_radius, p.sleeve_wall_thickness, p.total_reactor_length)
 
-    steel_mass = p.wall_density * (return_pipe_volume + reformer_tube_volume + end_plates_volume + sleeve_volume)
+    plug_volume = p.syngas_return_plug_diameter > 0 ? ring_volume(p.syngas_return_plug_diameter / 2 - p.syngas_return_plug_wall_thickness, p.syngas_return_plug_wall_thickness, p.total_reactor_length) : 0.0
+
+    steel_mass = p.wall_density * (plug_volume + return_pipe_volume + reformer_tube_volume + end_plates_volume + sleeve_volume)
     steel_cost = steel_mass * p.fabricated_steel_cost_per_kg
 
     insulation_volume = ring_volume(p.insulation_inner_radius, p.insulation_wall_thickness, p.total_reactor_length)
@@ -1554,6 +1619,8 @@ function get_results(p, stations, solution, system)
         cost_per_kg_hydrogen = economics.cost_per_kg_hydrogen,
         methane_conversion = methane_conversion,
         hydrogen_kg_per_day = economics.hydrogen_produced / p.economic_running_time * 86400,
+        hydrogen_leaving_reformer_kg_per_day = p.reformer_mass_flow * solution.syngas_outlet.mass_fractions.hydrogen * 86400,
+        syngas_steam_to_carbon_monoxide = let x = reforming_gas_mole_fractions(solution.syngas_outlet.mass_fractions); x.water / x.carbon_monoxide end,
         peak_tube_wall_temperature = peak_tube_wall_temperature,
         creep_life_over_design_life = creep_life_over_design_life(p, peak_tube_wall_temperature),
         peak_sleeve_temperature = peak_sleeve_temperature,
@@ -1592,7 +1659,7 @@ function get_limit_violations(p, results, system)
         sleeve_temperature = over(results.peak_sleeve_temperature, p.maximum_sleeve_temperature, 500.0),
         reactor_length = over(p.total_reactor_length, p.maximum_reactor_length, p.maximum_reactor_length),
         flue_gas_gap = over(p.minimum_flue_gas_gap, p.flue_gas_annulus_gap, p.minimum_flue_gas_gap),
-        return_pipe_buoyancy = over(2 * p.syngas_return_pipe_inner_radius / p.syngas_return_section_inlet_mass_flux^2, p.maximum_return_pipe_buoyancy, p.maximum_return_pipe_buoyancy),
+        return_pipe_buoyancy = over(syngas_return_hydraulic_diameter(p) / p.syngas_return_section_inlet_mass_flux^2, p.maximum_return_pipe_buoyancy, p.maximum_return_pipe_buoyancy),
         catalyst_diameter = over(p.minimum_catalyst_diameter, p.effective_catalyst_diameter, p.minimum_catalyst_diameter),
         pressure_drop = over(results.reformer_pressure_drop, p.maximum_pressure_drop_fraction * p.reformer_inlet_pressure, p.reformer_inlet_pressure),
         syngas_outlet_pressure = over(p.ambient_pressure + p.minimum_syngas_outlet_gauge_pressure, results.syngas_outlet_pressure, 1e5),
@@ -1688,7 +1755,9 @@ end
 const RESULT_LABELS = (
     cost_per_kg_hydrogen = ("Cost (USD/kg H2)", 1.0, 0.0),
     methane_conversion = ("Methane conversion (%)", 100.0, 0.0),
-    hydrogen_kg_per_day = ("Hydrogen (kg/day)", 1.0, 0.0),
+    hydrogen_kg_per_day = ("Hydrogen, after the WGS reactor if there is one (kg/day)", 1.0, 0.0),
+    hydrogen_leaving_reformer_kg_per_day = ("Hydrogen leaving the reformer (kg/day)", 1.0, 0.0),
+    syngas_steam_to_carbon_monoxide = ("Steam to CO ratio in the syngas", 1.0, 0.0),
     peak_tube_wall_temperature = ("Peak tube wall temperature (°C)", 1.0, -273.15),
     creep_life_over_design_life = ("Creep life / creep design life", 1.0, 0.0),
     peak_sleeve_temperature = ("Peak sleeve temperature (°C)", 1.0, -273.15),
@@ -1734,6 +1803,7 @@ function design_report(design, system)
     println(io, "### Hardware\n\n| Part | Size |\n|---|---|")
     for (label, value) in (
         ("Return pipe inner / outer diameter", @sprintf("%.1f / %.1f mm", 2e3 * p.syngas_return_pipe_inner_radius, 2e3 * p.syngas_return_pipe_outer_radius)),
+        ("Return pipe plug diameter", p.syngas_return_plug_diameter > 0 ? @sprintf("%.1f mm, leaves a %.1f mm gap", 1e3 * p.syngas_return_plug_diameter, 1e3 * syngas_return_hydraulic_diameter(p) / 2) : "no plug"),
         ("Reformer tube inner / outer diameter", @sprintf("%.1f / %.1f mm (%.2f mm wall)", 2e3 * p.reformer_pipe_inner_radius, 2e3 * p.reformer_pipe_outer_radius, 1e3 * p.reformer_flue_gas_wall_thickness)),
         ("End cap thickness", @sprintf("%.1f mm", 1e3 * p.end_cap_thickness)),
         ("Bed gap", @sprintf("%.1f mm", 1e3 * p.reformer_gap)),
