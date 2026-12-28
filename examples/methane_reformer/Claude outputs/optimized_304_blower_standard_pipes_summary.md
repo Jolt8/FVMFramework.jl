@@ -116,7 +116,7 @@ Steel: 304. Pipes: return 2-1/2 5S, reformer 3 5S, sleeve 4 5S.
 
 ### Performance
 
-| Result | Value |
+| Result | Value |  
 |---|---|
 | Cost (USD/kg H2) | 1.937 |
 | Methane conversion (%) | 93.92 |

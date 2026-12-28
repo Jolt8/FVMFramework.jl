@@ -117,12 +117,14 @@ fixed_properties = (
     creep_design_life = 200.0u"hr", # the walls are sized for this
     economic_running_time = 10_000.0u"hr", # the equipment cost is spread over this. It assumes the same reactor lasts that long
     reference_methane_conversion = 0.8, # only scales the fuel flow, the real conversion is a result
+    reformer_gap_to_effective_catalyst_diameter_ratio = 6.0,
 
     # --- Feed ---
     #reformer_steam_inlet_temperature = 773.15u"K",
     reformer_steam_inlet_temperature = 150.0u"°C",
     reformer_methane_inlet_temperature = 293.0u"K",
     boiler_water_inlet_temperature = 288.0u"K",
+    reformer_inlet_pressure = 2.0u"bar",
 
     # --- Downstream water-gas shift reactor (only used when system.has_downstream_wgs_reactor is true). Its own cost isn't in the model ---
     wgs_outlet_temperature = 573.15u"K", # ESTIMATE: 300 °C, for a single reactor with a copper or medium temperature catalyst
@@ -302,13 +304,13 @@ optimized_parameters = (
     # However it's excempt if it meets ANY of the following rules:
         # Internal Diameter. 152 mm (6 inches) or less.
         # Internal Volume. 0.0425 m³ (42.5 litres / 1.5 ft³) or less.
-    reformer_inlet_pressure = (min = 1.5u"bar", max = 2.0u"bar", guess = 1.8u"bar"),
+    #reformer_inlet_pressure = (min = 1.5u"bar", max = 2.0u"bar", guess = 1.8u"bar"),
 
     # Was 18-120: crushed catalyst this size only uses a few percent of its activity, so a lot more of it can be worth buying
     catalyst_mass_per_molar_methane_feed = (min = 20.0u"kg/(mol/s)", max = 600.0u"kg/(mol/s)", guess = 145.0u"kg/(mol/s)"),
 
     # Was 6-20
-    reformer_gap_to_effective_catalyst_diameter_ratio = (min = 6.0, max = 30.0, guess = 6.0),
+    #reformer_gap_to_effective_catalyst_diameter_ratio = (min = 6.0, max = 30.0, guess = 6.0),
 
     # Was 0.1-0.4: at this scale that gives a short, fat bed that can't get its heat in without overheating the tube
     reformer_section_inlet_superficial_mass_flux = (min = 0.2u"kg/(m^2*s)", max = 3.0u"kg/(m^2*s)", guess = 0.75u"kg/(m^2*s)"),
