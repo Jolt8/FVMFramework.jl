@@ -33,13 +33,18 @@ system = merge(system, (reward_higher_pressure_hydrogen = parse(Bool, get(ENV, "
 system = merge(system, (air_supply = Symbol(get(ENV, "OPT_AIR_SUPPLY", string(system.air_supply))),))
 # Same for system.steel_type: set OPT_STEEL to 304 or 310
 #system = merge(system, (steel_type = parse(Int, get(ENV, "OPT_STEEL", string(system.steel_type))),))
-system = merge(system, (steel_type = 310,))
+system = merge(system, (steel_type = parse(Int, get(ENV, "OPT_STEEL", "310")),)) # change the 310 here when running it without OPT_STEEL
 
 # true: only use standard pipes, and find the best set. false: any diameter
 #use_standard_pipes = parse(Bool, get(ENV, "OPT_STANDARD_PIPES", "true"))
 use_standard_pipes = true
-allowed_pipe_schedules = ("10S", "5S") # add "5S" or "40S" to try those too, it gets slower with every one
-n_pipe_sets_refined = 4
+# The pipes to choose from, any names from STANDARD_PIPES
+allowed_pipes = (
+    "2 5S", "2-1/2 5S", "3 5S", "4 5S", # 5S is easy to get in these sizes only
+    "1-1/2 10S", "2 10S", "2-1/2 10S", "3 10S", "3-1/2 10S", "4 10S",
+)
+n_pipe_sets_refined = 6
+n_searches_per_refined_set = 2
 evaluations_per_pipe_set = evaluations_per_search ÷ 3
 
 output_name = (system.reward_higher_pressure_hydrogen ? "optimized_pressurized_" : "optimized_") * "$(system.steel_type)_$(system.air_supply)" * (use_standard_pipes ? "_standard_pipes" : "")
@@ -106,8 +111,7 @@ function run_search(seed, lower_bounds, upper_bounds, search_system, evaluations
 end
 
 # Every set of pipes that fits together with room for the catalyst (at least 3 mm) and the flue gas
-function find_pipe_sets(schedules)
-    names = [name for name in keys(STANDARD_PIPES) if last(split(name)) in schedules]
+function find_pipe_sets(names)
     gap(inner, outer) = STANDARD_PIPES[outer].outer_diameter / 2 - STANDARD_PIPES[outer].wall_thickness - STANDARD_PIPES[inner].outer_diameter / 2
 
     return [(syngas_return = a, reformer = b, sleeve = c) for a in names for b in names for c in names if gap(a, b) >= 0.003 && gap(b, c) >= base_properties.minimum_flue_gas_gap]
@@ -116,7 +120,7 @@ end
 pipe_set_solutions = []
 
 search_time = @elapsed if use_standard_pipes
-    pipe_sets = find_pipe_sets(allowed_pipe_schedules)
+    pipe_sets = find_pipe_sets(allowed_pipes)
     println("Trying $(length(pipe_sets)) pipe sets with $(evaluations_per_pipe_set) designs each on $(Threads.nthreads()) threads...")
 
     short_searches = Vector{Any}(undef, length(pipe_sets))
@@ -128,6 +132,7 @@ search_time = @elapsed if use_standard_pipes
     append!(pipe_set_solutions, sort(short_searches, by = search -> search.solution.objective))
 end
 
+use_standard_pipes && (n_searches = n_pipe_sets_refined * n_searches_per_refined_set)
 refined_sets = first(pipe_set_solutions, n_pipe_sets_refined)
 searched_pipes = use_standard_pipes ? [refined_sets[mod1(k, length(refined_sets))].pipes for k in 1:n_searches] : fill(nothing, n_searches)
 
@@ -207,8 +212,8 @@ end
 println(report, "\nObjective = cost + penalties. If it's clearly above the cost, that search never found a design inside every limit.\n")
 
 if use_standard_pipes
-    println(report, "## Every pipe set, short searches\n\nAn objective well above 3 means no design with those pipes met every limit.\n\n| Pipes (return / reformer / sleeve) | Objective |\n|---|---|")
-    for search in first(pipe_set_solutions, 15)
+    println(report, "## Every pipe set, short searches\n\nAn objective far above the others means no design with those pipes met every limit.\n\n| Pipes (return / reformer / sleeve) | Objective |\n|---|---|")
+    for search in pipe_set_solutions
         println(report, "| $(pipe_set_name(search.pipes)) | $(@sprintf("%.3f", search.solution.objective)) |")
     end
     println(report)

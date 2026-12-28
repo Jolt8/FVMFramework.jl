@@ -109,7 +109,7 @@ uncertainties = (
 
 fixed_properties = (
     # --- Main sizing parameter ---
-    reformed_methane_mass_flow = 1.25e-4u"kg/s",
+    reformed_methane_mass_flow = 1.75e-4u"kg/s",
     # Two separate times: this is a research reactor that will run for 200 hours at most, but its economics are worked out as if it were a commercial one
     creep_design_life = 200.0u"hr", # the walls are sized for this
     economic_running_time = 10_000.0u"hr", # the equipment cost is spread over this. It assumes the same reactor lasts that long
@@ -173,7 +173,7 @@ fixed_properties = (
     # It's diameter / mass flux^2, which is proportional to buoyancy / flow, at the 90 mm and 0.3 kg/(m^2*s) that the mass flux's lower bound came from
     maximum_return_pipe_buoyancy = 1.0, # [m^5*s^2/kg^2]
     maximum_reactor_length = 2.0u"m", # ESTIMATE: tallest tube that's still practical to build on a bench
-    minimum_flue_gas_gap = 4.0u"mm", # ESTIMATE: a thinner gap needs better concentricity than a home build gets
+    minimum_flue_gas_gap = 10.0u"mm", # chosen to be forgiving: a pipe that sits slightly off centre then only changes the flow a little
     minimum_catalyst_diameter = 0.5u"mm",
     minimum_syngas_outlet_gauge_pressure = 0.1u"bar",
     # ESTIMATE: past this, slightly tighter packing than expected can use up all of the inlet pressure
@@ -290,7 +290,7 @@ optimized_parameters = (
     # However it's excempt if it meets ANY of the following rules:
         # Internal Diameter. 152 mm (6 inches) or less.
         # Internal Volume. 0.0425 m³ (42.5 litres / 1.5 ft³) or less.
-    reformer_inlet_pressure = (min = 1.5u"bar", max = 3.0u"bar", guess = 1.8u"bar"),
+    reformer_inlet_pressure = (min = 1.5u"bar", max = 2.0u"bar", guess = 1.8u"bar"),
 
     # Was 18-120: crushed catalyst this size only uses a few percent of its activity, so a lot more of it can be worth buying
     catalyst_mass_per_molar_methane_feed = (min = 20.0u"kg/(mol/s)", max = 600.0u"kg/(mol/s)", guess = 145.0u"kg/(mol/s)"),

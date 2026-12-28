@@ -8,13 +8,15 @@ A small research reactor that makes hydrogen from methane and steam, for up to a
 
 I have two versions. They use the **same three pipe sizes** and differ only in alloy and length. I'd like to build whichever is easier to source.
 
-## Pipes (all schedule 10S)
+## Pipes (all schedule 5S)
 
 | Part | Pipe size | Outer diameter | Wall | Inner diameter | Length, 304 | Length, 310S |
 |---|---|---|---|---|---|---|
-| Inner (return) pipe | NPS 2-1/2 | 73.0 mm | 3.05 mm | 66.9 mm | 605 mm | 445 mm |
-| Middle (reformer) pipe | NPS 3 | 88.9 mm | 3.05 mm | 82.8 mm | 605 mm | 445 mm |
-| Outer sleeve | NPS 4 | 114.3 mm | 3.05 mm | 108.2 mm | 605 mm | 445 mm |
+| Inner (return) pipe | NPS 2-1/2 | 73.0 mm | 2.11 mm | 68.8 mm | 800 mm | 600 mm |
+| Middle (reformer) pipe | NPS 3 | 88.9 mm | 2.11 mm | 84.7 mm | 800 mm | 600 mm |
+| Outer sleeve | NPS 4 | 114.3 mm | 2.11 mm | 110.1 mm | 800 mm | 600 mm |
+
+If 5S is hard to get, the inner and middle pipes can be schedule 10S (3.05 mm wall) instead. Please keep the sleeve in 5S, because a thicker one narrows the outer gap. Tell me if you switch, since the length changes slightly.
 
 Lengths are the heated working length only. **The connections at the top aren't designed yet**, so please allow extra on each pipe. I'd appreciate your advice on how much.
 
@@ -22,17 +24,17 @@ Lengths are the heated working length only. **The connections at the top aren't 
 
 | Part | Requirement |
 |---|---|
-| Bottom end cap | Flat disc, 88.9 mm diameter, same alloy as the pipes, welded gas-tight to the middle pipe. At least 2.6 mm thick; 5 mm suggested |
-| Gas openings | In the bottom 5 mm of the inner pipe, evenly spaced around it. At least 110 mm² of open area in total, and no opening larger than about 0.8 mm, so the catalyst (about 1.1 mm) stays in. Notches covered with stainless mesh would work |
-| Spacers | Small spacers to keep all three pipes centred while hot. Gaps are 4.9 mm (inner to middle) and 9.7 mm (middle to outer) |
+| Bottom end cap | Flat disc, 88.9 mm diameter, same alloy as the pipes, welded gas-tight to the middle pipe. At least 2.7 mm thick; 5 mm suggested |
+| Gas openings | In the bottom 6 mm of the inner pipe, evenly spaced around it. At least 110 mm² of open area in total, and no opening larger than about 1 mm, so the catalyst (about 1.4 mm) stays in. Notches covered with stainless mesh would work |
+| Spacers | Small spacers to keep all three pipes centred while hot. Gaps are 5.8 mm (inner to middle) and 10.6 mm (middle to outer) |
 
 ## Operating conditions
 
 | | 304 version | 310S version |
 |---|---|---|
-| Middle pipe, expected peak | about 800 °C | about 890 °C |
-| Outer sleeve, expected peak | about 840 °C | about 950 °C |
-| Inner pipe, expected peak | about 640 °C | about 660 °C |
+| Middle pipe, expected peak | about 790 °C | about 890 °C |
+| Outer sleeve, expected peak | about 835 °C | about 940 °C |
+| Inner pipe, expected peak | about 635 °C | about 665 °C |
 | Pressure inside the middle pipe | 0.65 bar gauge (9.2 psig) | 0.55 bar gauge (7.8 psig) |
 
 - The gas inside contains hydrogen, carbon monoxide, methane and steam, so the welds on the middle pipe and end cap need to be leak-tight.

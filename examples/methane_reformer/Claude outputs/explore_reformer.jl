@@ -13,29 +13,31 @@ include(joinpath(@__DIR__, "methane_reformer_model.jl"))
 # Change these
 # ---------------------------------------------------------------------------------------------------------------------
 
-# 304 or 310. Both designs below use the same pipes, only the operating point and the length differ
+# 304 or 310, this also picks the matching design below. Both use the same pipes
 my_steel_type = 304
 
 # Any names from STANDARD_PIPES, or nothing to use the three mass fluxes in my_design instead
-my_pipes = (syngas_return = "2-1/2 10S", reformer = "3 10S", sleeve = "4 10S")
+my_pipes = (syngas_return = "2-1/2 5S", reformer = "3 5S", sleeve = "4 5S")
 
 # The design variables. Values can carry any unit
+# 800 mm long
 design_for_304 = (
-    steam_to_carbon_ratio = 5.65,
-    extra_fuel_mass_flow_fraction_over_ideal_SMR_reaction_heat = 4.05, # multiplier on the fuel needed for the reforming reaction alone
+    steam_to_carbon_ratio = 4.7,
+    extra_fuel_mass_flow_fraction_over_ideal_SMR_reaction_heat = 3.95, # multiplier on the fuel needed for the reforming reaction alone
     excess_air_ratio = 2.60, # total air, anything above primary_air_ratio is dilution air
     reformer_inlet_pressure = 1.65u"bar",
-    catalyst_mass_per_molar_methane_feed = 92.0u"kg/(mol/s)", # with fixed pipes this sets the length
+    catalyst_mass_per_molar_methane_feed = 105.0u"kg/(mol/s)", # with fixed pipes this sets the length
     reformer_gap_to_effective_catalyst_diameter_ratio = 6.1,
 )
 
+# 600 mm long
 design_for_310 = (
-    steam_to_carbon_ratio = 5.60,
-    extra_fuel_mass_flow_fraction_over_ideal_SMR_reaction_heat = 3.70,
+    steam_to_carbon_ratio = 4.5,
+    extra_fuel_mass_flow_fraction_over_ideal_SMR_reaction_heat = 3.75,
     excess_air_ratio = 2.20,
     reformer_inlet_pressure = 1.55u"bar",
-    catalyst_mass_per_molar_methane_feed = 67.5u"kg/(mol/s)",
-    reformer_gap_to_effective_catalyst_diameter_ratio = 6.4,
+    catalyst_mass_per_molar_methane_feed = 78.7u"kg/(mol/s)",
+    reformer_gap_to_effective_catalyst_diameter_ratio = 6.2,
 )
 
 # Only used when my_pipes is nothing
