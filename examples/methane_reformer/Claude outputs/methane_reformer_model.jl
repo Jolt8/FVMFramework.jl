@@ -45,10 +45,8 @@ const GRAVITY = 9.81 # [m/s^2]
 system = (
     steel_type = 304, # 304 or 310 (310S). Sets every steel property, the wall temperature limits and the price, see STEELS below
 
-    # The three concentric pipes. Give standard pipes from STANDARD_PIPES, for example:
-    #     pipes = (syngas_return = "2 10S", reformer = "2-1/2 10S", sleeve = "3-1/2 10S")
-    # or nothing, to let the three mass fluxes set any diameter. With standard pipes the mass fluxes are results, so those design variables are ignored
-    pipes = nothing,
+    # The three concentric pipes, any names from STANDARD_PIPES. They set every diameter, so the mass fluxes are results and not design variables
+    pipes = (syngas_return = "2-1/2 5S", reformer = "3 5S", sleeve = "4 5S"),
 
     n_stations = 100, # straight section: the bed, syngas return and flue gas share these
     n_endcap_stations = 2, # end region beside the grate
@@ -131,12 +129,10 @@ fixed_properties = (
     wgs_approach_to_equilibrium = 0.90, # ESTIMATE: how much of the way to equilibrium it gets
 
     # --- Walls ---
-    syngas_return_wall_thickness = 1.0u"mm",
     # A closed cylinder down the middle of the return pipe, 0 for none. It squeezes the syngas into a thin ring against the wall
     # It must be vented or solid: gas sealed inside would build up pressure as it heats
     syngas_return_plug_diameter = 60.3u"mm",
     syngas_return_plug_wall_thickness = 1.65u"mm", # only used for its cost
-    sleeve_wall_thickness = 1.5u"mm",
     insulation_wall_thickness = 70.0u"mm",
     corrosion_allowance = 0.5u"mm", # ESTIMATE for oxidation, metal dusting and thickness tolerance over 10 000 h, no long term 900 °C data found
     minimum_reformer_wall_thickness = 1.5u"mm", # ESTIMATE: thinner tube is hard to weld and buy
@@ -184,7 +180,7 @@ fixed_properties = (
     # --- Limits: the optimizer keeps the NOMINAL design inside these, Monte Carlo then shows how often they're crossed ---
     minimum_methane_conversion = 0.80,
     # Below this the flow in the return pipe is so slow that buoyancy takes over and the heat transfer correlation no longer applies
-    # It's diameter / mass flux^2, which is proportional to buoyancy / flow, at the 90 mm and 0.3 kg/(m^2*s) that the mass flux's lower bound came from
+    # It's diameter / mass flux^2, which is proportional to buoyancy / flow, at a 90 mm pipe with 0.3 kg/(m^2*s), where buoyancy is about as strong as the flow
     maximum_return_pipe_buoyancy = 1.0, # [m^5*s^2/kg^2]
     maximum_reactor_length = 2.0u"m", # ESTIMATE: tallest tube that's still practical to build on a bench
     minimum_flue_gas_gap = 10.0u"mm", # chosen to be forgiving: a pipe that sits slightly off centre then only changes the flow a little
@@ -297,8 +293,6 @@ optimized_parameters = (
     # It's the main way to keep the bottom of the reformer tube cool enough. Without about 2x air no design stays inside the wall temperature limit
     excess_air_ratio = (min = 1.1, max = 4.0, guess = 2.4),
 
-    combustor_section_inlet_mass_flux = (min = 0.3u"kg/(m^2*s)", max = 6.0u"kg/(m^2*s)", guess = 1.2u"kg/(m^2*s)"), # flue gas annulus. The combustor tube uses the same, unless the flame needs a wider tube
-
     # Raise the max to 30 bar when system.reward_higher_pressure_hydrogen is true
     # Saskatchewan has a code where any design that's higher than 15 psig (around 2.0 bar absolute) is subject to special pressure vessel codes 
     # However it's excempt if it meets ANY of the following rules:
@@ -306,18 +300,12 @@ optimized_parameters = (
         # Internal Volume. 0.0425 m³ (42.5 litres / 1.5 ft³) or less.
     #reformer_inlet_pressure = (min = 1.5u"bar", max = 2.0u"bar", guess = 1.8u"bar"),
 
-    # Was 18-120: crushed catalyst this size only uses a few percent of its activity, so a lot more of it can be worth buying
-    catalyst_mass_per_molar_methane_feed = (min = 20.0u"kg/(mol/s)", max = 600.0u"kg/(mol/s)", guess = 145.0u"kg/(mol/s)"),
+    # The straight part of the bed, where the return pipe exchanges heat with it. The pipes are one bed gap longer (total_reactor_length), for the part beside the grate
+    # Replaces catalyst_mass_per_molar_methane_feed: with the pipes fixed, the length sets how much catalyst fits
+    bed_length = (min = 0.3u"m", max = 2.0u"m", guess = 0.9u"m"),
 
     # Was 6-20
     #reformer_gap_to_effective_catalyst_diameter_ratio = (min = 6.0, max = 30.0, guess = 6.0),
-
-    # Was 0.1-0.4: at this scale that gives a short, fat bed that can't get its heat in without overheating the tube
-    reformer_section_inlet_superficial_mass_flux = (min = 0.2u"kg/(m^2*s)", max = 3.0u"kg/(m^2*s)", guess = 0.75u"kg/(m^2*s)"),
-
-    # Was 2-30: a wide return pipe makes the bed a thin ring, which conducts heat inward much better
-    # Below about 0.3 the pipe gets so wide (~90 mm) that buoyancy becomes as strong as the flow, and the heat transfer correlation no longer applies
-    syngas_return_section_inlet_mass_flux = (min = 0.3u"kg/(m^2*s)", max = 30.0u"kg/(m^2*s)", guess = 0.35u"kg/(m^2*s)"),
 )
 
 # Every result that gets stored in p has to be declared, because a ComponentVector can't gain fields later
@@ -326,10 +314,11 @@ const CALCULATED_PROPERTY_NAMES = (
     :reformer_inlet_steam_mass_flow, :reformer_mass_flow, :feed_methane_molar_flow, :reformer_inlet_temperature, :steam_energy_demand,
     :fuel_mass_flow, :air_mass_flow, :combustor_mass_flow, :combustor_outlet_temperature,
     # Reactor geometry
-    :syngas_return_section_area, :syngas_return_pipe_inner_radius, :syngas_return_pipe_outer_radius,
+    :syngas_return_section_area, :syngas_return_pipe_inner_radius, :syngas_return_pipe_outer_radius, :syngas_return_wall_thickness, :sleeve_wall_thickness,
+    :syngas_return_section_inlet_mass_flux, :reformer_section_inlet_superficial_mass_flux, :combustor_section_inlet_mass_flux,
     :reformer_section_area, :reformer_pipe_inner_radius, :reformer_pipe_outer_radius, :reformer_flue_gas_wall_thickness, :reformer_gap,
     :flue_gas_section_area, :sleeve_inner_radius, :insulation_inner_radius, :insulation_outer_radius, :flue_gas_annulus_gap,
-    :allowable_stress, :end_cap_thickness, :endcap_region_length, :bed_length, :total_reactor_length, :grate_area, :catalyst_mass,
+    :allowable_stress, :end_cap_thickness, :endcap_region_length, :total_reactor_length, :grate_area, :catalyst_mass,
     :effective_catalyst_diameter, :catalyst_sieve_diameter,
     :catalyst_shape_constant_K1, :catalyst_shape_constant_k1, :catalyst_shape_constant_k2,
     # Combustor and burner geometry
@@ -557,23 +546,24 @@ function size_catalyst_particles!(p, system)
     return nothing
 end
 
-function size_bed_length_from_catalyst_mass!(p, system)
+function size_catalyst_bed!(p, system)
     # The return pipe reaches the end cap and the gas leaves sideways through a grate in its wall
     # The grate is as tall as the bed gap, and the catalyst fills the ring beside it too
     p.endcap_region_length = p.reformer_gap
     p.grate_area = 2 * pi * p.syngas_return_pipe_outer_radius * p.endcap_region_length
 
-    p.catalyst_mass = p.catalyst_mass_per_molar_methane_feed * p.feed_methane_molar_flow
+    p.total_reactor_length = p.bed_length + p.endcap_region_length
 
+    update_catalyst_mass!(p, system)
+
+    return nothing
+end
+
+# The amount of catalyst that fits follows from how it packs, so this is also updated for every Monte Carlo sample
+function update_catalyst_mass!(p, system)
     catalyst_bulk_density = p.catalyst_particle_density * (1.0 - p.bed_void_fraction)
 
-    required_catalyst_volume = p.catalyst_mass / catalyst_bulk_density
-
-    endcap_region_volume = p.reformer_section_area * p.endcap_region_length
-
-    p.bed_length = (required_catalyst_volume - endcap_region_volume) / p.reformer_section_area
-
-    p.total_reactor_length = p.bed_length + p.endcap_region_length
+    p.catalyst_mass = p.reformer_section_area * p.total_reactor_length * catalyst_bulk_density
 
     return nothing
 end
@@ -620,28 +610,40 @@ function size_combustor_geometry!(p, system)
     return nothing
 end
 
-# Turns the three standard pipes into wall thicknesses and mass fluxes, so the rest of the sizing works the same with or without them
+# Sets every diameter from the three pipes in system.pipes, and the mass fluxes that follow from them
 # Returns nothing, or a geometry problem when the pipes don't fit inside each other
-function use_standard_pipes!(p, system)
+function size_pipes!(p, system)
     syngas_return, reformer, sleeve = STANDARD_PIPES[system.pipes.syngas_return], STANDARD_PIPES[system.pipes.reformer], STANDARD_PIPES[system.pipes.sleeve]
 
     inner_radius(pipe) = pipe.outer_diameter / 2 - pipe.wall_thickness
 
-    bed_area = pi * (inner_radius(reformer)^2 - (syngas_return.outer_diameter / 2)^2)
-    flue_gas_area = pi * (inner_radius(sleeve)^2 - (reformer.outer_diameter / 2)^2)
+    # Syngas return pipe
+    p.syngas_return_wall_thickness = syngas_return.wall_thickness
+    p.syngas_return_pipe_inner_radius = inner_radius(syngas_return)
+    p.syngas_return_pipe_outer_radius = syngas_return.outer_diameter / 2
+    p.syngas_return_section_area = pi * (p.syngas_return_pipe_inner_radius^2 - (p.syngas_return_plug_diameter / 2)^2)
 
-    syngas_return_area = pi * (inner_radius(syngas_return)^2 - (p.syngas_return_plug_diameter / 2)^2)
+    # Catalyst bed
+    p.reformer_pipe_inner_radius = inner_radius(reformer)
+    p.reformer_pipe_outer_radius = reformer.outer_diameter / 2
+    p.reformer_gap = p.reformer_pipe_inner_radius - p.syngas_return_pipe_outer_radius
+    p.reformer_section_area = pi * (p.reformer_pipe_inner_radius^2 - p.syngas_return_pipe_outer_radius^2)
 
-    if bed_area <= 0 || flue_gas_area <= 0 || syngas_return_area <= 0
-        return (violation = 1.0, message = "the pipes $(join(values(system.pipes), ", ")) don't fit inside each other")
+    # Flue gas annulus, sleeve and insulation
+    p.sleeve_wall_thickness = sleeve.wall_thickness
+    p.sleeve_inner_radius = inner_radius(sleeve)
+    p.flue_gas_annulus_gap = p.sleeve_inner_radius - p.reformer_pipe_outer_radius
+    p.flue_gas_section_area = pi * (p.sleeve_inner_radius^2 - p.reformer_pipe_outer_radius^2)
+    p.insulation_inner_radius = p.sleeve_inner_radius + p.sleeve_wall_thickness
+    p.insulation_outer_radius = p.insulation_inner_radius + p.insulation_wall_thickness
+
+    if p.syngas_return_section_area <= 0 || p.reformer_gap <= 0 || p.flue_gas_annulus_gap <= 0
+        return (violation = 1.0, message = "the pipes $(join(values(system.pipes), ", ")) (and the plug) don't fit inside each other")
     end
 
-    p.syngas_return_wall_thickness = syngas_return.wall_thickness
-    p.sleeve_wall_thickness = sleeve.wall_thickness
-
-    p.syngas_return_section_inlet_mass_flux = p.reformer_mass_flow / syngas_return_area
-    p.reformer_section_inlet_superficial_mass_flux = p.reformer_mass_flow / bed_area
-    p.combustor_section_inlet_mass_flux = p.combustor_mass_flow / flue_gas_area
+    p.syngas_return_section_inlet_mass_flux = p.reformer_mass_flow / p.syngas_return_section_area
+    p.reformer_section_inlet_superficial_mass_flux = p.reformer_mass_flow / p.reformer_section_area
+    p.combustor_section_inlet_mass_flux = p.combustor_mass_flow / p.flue_gas_section_area
 
     return nothing
 end
@@ -654,54 +656,30 @@ function size_reformer!(p, system)
     size_smr_initial_inputs!(p, system)
     size_combustion_initial_inputs!(p, system)
 
-    if system.pipes !== nothing
-        pipe_problem = use_standard_pipes!(p, system)
-        pipe_problem === nothing || return nothing, pipe_problem
-    end
+    pipe_problem = size_pipes!(p, system)
+    pipe_problem === nothing || return nothing, pipe_problem
 
-    # Syngas return pipe
-    p.syngas_return_section_area = p.reformer_mass_flow / p.syngas_return_section_inlet_mass_flux
-    p.syngas_return_pipe_inner_radius = sqrt(p.syngas_return_section_area / pi + (p.syngas_return_plug_diameter / 2)^2)
-    p.syngas_return_pipe_outer_radius = p.syngas_return_pipe_inner_radius + p.syngas_return_wall_thickness
-
-    # Catalyst bed
-    p.reformer_section_area = p.reformer_mass_flow / p.reformer_section_inlet_superficial_mass_flux
-    p.reformer_pipe_inner_radius = sqrt(p.reformer_section_area / pi + p.syngas_return_pipe_outer_radius^2)
-    p.reformer_gap = p.reformer_pipe_inner_radius - p.syngas_return_pipe_outer_radius
-
-    # Reformer tube wall
+    # Reformer tube wall. The pipe comes with its wall, so this only checks that it's thick enough. It does size the end cap
     if !size_reformer_wall_thickness!(p, system)
         return nothing, (violation = 1.0, message = "the pressure is higher than the tube's allowable creep stress, no wall is thick enough")
     end
 
-    # A standard pipe comes with its wall, so the sizing above only checks that it's thick enough
-    if system.pipes !== nothing
-        pipe_wall_thickness = STANDARD_PIPES[system.pipes.reformer].wall_thickness
+    pipe_wall_thickness = STANDARD_PIPES[system.pipes.reformer].wall_thickness
 
-        if p.reformer_flue_gas_wall_thickness > pipe_wall_thickness
-            violation = p.reformer_flue_gas_wall_thickness / pipe_wall_thickness - 1.0
-            return nothing, (violation = violation, message = "the reformer pipe's wall is too thin for its pressure and temperature, use a heavier schedule")
-        end
-
-        p.reformer_flue_gas_wall_thickness = pipe_wall_thickness
+    if p.reformer_flue_gas_wall_thickness > pipe_wall_thickness
+        violation = p.reformer_flue_gas_wall_thickness / pipe_wall_thickness - 1.0
+        return nothing, (violation = violation, message = "the reformer pipe's wall is too thin for its pressure and temperature, use a heavier schedule")
     end
 
-    p.reformer_pipe_outer_radius = p.reformer_pipe_inner_radius + p.reformer_flue_gas_wall_thickness
-
-    # Flue gas annulus, sleeve and insulation
-    p.flue_gas_section_area = p.combustor_mass_flow / p.combustor_section_inlet_mass_flux
-    p.sleeve_inner_radius = sqrt(p.flue_gas_section_area / pi + p.reformer_pipe_outer_radius^2)
-    p.flue_gas_annulus_gap = p.sleeve_inner_radius - p.reformer_pipe_outer_radius
-    p.insulation_inner_radius = p.sleeve_inner_radius + p.sleeve_wall_thickness
-    p.insulation_outer_radius = p.insulation_inner_radius + p.insulation_wall_thickness
+    p.reformer_flue_gas_wall_thickness = pipe_wall_thickness
 
     size_catalyst_particles!(p, system)
-    size_bed_length_from_catalyst_mass!(p, system)
+    size_catalyst_bed!(p, system)
     size_combustor_geometry!(p, system)
 
     if p.combustor_tube_radius >= p.reformer_pipe_outer_radius
         violation = p.combustor_tube_radius / p.reformer_pipe_outer_radius - 1.0
-        return nothing, (violation = violation, message = "the combustor tube is wider than the deflector cone, raise combustor_section_inlet_mass_flux, burn less fuel or widen the reformer")
+        return nothing, (violation = violation, message = "the combustor tube is wider than the deflector cone, burn less fuel, use less air, or pick a wider reformer pipe or a narrower sleeve")
     end
 
     if 2 * p.combustor_tube_radius < p.minimum_combustor_tube_diameter
@@ -709,12 +687,12 @@ function size_reformer!(p, system)
         return nothing, (violation = violation, message = "the combustor tube is narrower than minimum_combustor_tube_diameter")
     end
 
-    # Below this the end region already holds (nearly) all of the catalyst
+    # Shorter than this, the end region would hold a large part of the catalyst
     minimum_bed_length = 2 * p.reformer_gap
 
     if p.bed_length < minimum_bed_length
         violation = 1.0 - p.bed_length / minimum_bed_length
-        return nothing, (violation = violation, message = "the bed is shorter than twice its gap, raise catalyst_mass_per_molar_methane_feed or the bed's mass flux")
+        return nothing, (violation = violation, message = "the bed is shorter than twice its gap, raise bed_length")
     end
 
     size_burner!(p, system)
@@ -1727,8 +1705,7 @@ function run_monte_carlo(design, system, uncertainties; n_samples = 300, seed = 
             setproperty!(p, name, inputs[k][name])
         end
 
-        # The amount of catalyst that fits in the finished tube follows from how it packs
-        p.catalyst_mass = p.reformer_section_area * p.total_reactor_length * p.catalyst_particle_density * (1 - p.bed_void_fraction)
+        update_catalyst_mass!(p, system)
 
         try
             solution = rate_reformer!(p, stations, system)
@@ -1799,8 +1776,7 @@ function design_report(design, system)
     economics = reformer_economics(p, design.stations, design.solution, system)
     draft = get_draft_budget(p, design.stations, design.solution, system)
 
-    pipe_text = system.pipes === nothing ? "any diameter" : "return $(system.pipes.syngas_return), reformer $(system.pipes.reformer), sleeve $(system.pipes.sleeve)"
-    println(io, "Steel: $(system.steel_type). Pipes: $(pipe_text).\n")
+    println(io, "Steel: $(system.steel_type). Pipes: return $(system.pipes.syngas_return), reformer $(system.pipes.reformer), sleeve $(system.pipes.sleeve).\n")
 
     println(io, "### Hardware\n\n| Part | Size |\n|---|---|")
     for (label, value) in (
@@ -1809,7 +1785,7 @@ function design_report(design, system)
         ("Reformer tube inner / outer diameter", @sprintf("%.1f / %.1f mm (%.2f mm wall)", 2e3 * p.reformer_pipe_inner_radius, 2e3 * p.reformer_pipe_outer_radius, 1e3 * p.reformer_flue_gas_wall_thickness)),
         ("End cap thickness", @sprintf("%.1f mm", 1e3 * p.end_cap_thickness)),
         ("Bed gap", @sprintf("%.1f mm", 1e3 * p.reformer_gap)),
-        ("Reactor length", @sprintf("%.0f mm", 1e3 * p.total_reactor_length)),
+        ("Reactor length (bed_length + the part beside the grate)", @sprintf("%.0f mm", 1e3 * p.total_reactor_length)),
         ("Methane / hydrogen compressor power", @sprintf("%.0f / %.0f W", economics.methane_compressor_power, economics.hydrogen_compressor_power)),
         ("Flue gas gap / sleeve inner diameter", @sprintf("%.1f / %.1f mm", 1e3 * p.flue_gas_annulus_gap, 2e3 * p.sleeve_inner_radius)),
         ("Insulation outer diameter", @sprintf("%.0f mm", 2e3 * p.insulation_outer_radius)),
@@ -1895,7 +1871,7 @@ end
 function cut_list(design, system)
     p = design.p
     io = IOBuffer()
-    name(part) = system.pipes === nothing ? "–" : "NPS " * getfield(system.pipes, part)
+    name(part) = "NPS " * getfield(system.pipes, part)
 
     pipe_row(label, size, inner_radius, wall_thickness, length) = println(io, @sprintf("| %s | %s | %.1f | %.2f | %.1f | %.0f |", label, size, 2e3 * (inner_radius + wall_thickness), 1e3 * wall_thickness, 2e3 * inner_radius, 1e3 * length))
 

@@ -13,48 +13,32 @@ include(joinpath(@__DIR__, "methane_reformer_model.jl"))
 # Change these
 # ---------------------------------------------------------------------------------------------------------------------
 
-# 304 or 310, this also picks the matching design below. Both use the same pipes
+# 304 or 310, this also picks the matching design below
 my_steel_type = 304
 
-# Any names from STANDARD_PIPES, or nothing to use the three mass fluxes in my_design instead
-my_pipes = (syngas_return = "2-1/2 5S", reformer = "3 5S", sleeve = "4 5S")
-
-# The design variables. Values can carry any unit
-# 800 mm long
+# The design variables. Values can carry any unit. The pipes, inlet pressure and catalyst size are fixed in the model file
 design_for_304 = (
-    steam_to_carbon_ratio = 4.7,
+    steam_to_carbon_ratio = 4.4,
     extra_fuel_mass_flow_fraction_over_ideal_SMR_reaction_heat = 3.95, # multiplier on the fuel needed for the reforming reaction alone
-    excess_air_ratio = 2.60, # total air, anything above primary_air_ratio is dilution air
-    reformer_inlet_pressure = 1.65u"bar",
-    catalyst_mass_per_molar_methane_feed = 105.0u"kg/(mol/s)", # with fixed pipes this sets the length
-    reformer_gap_to_effective_catalyst_diameter_ratio = 6.1,
+    excess_air_ratio = 2.67, # total air, anything above primary_air_ratio is dilution air
+    bed_length = 0.994u"m", # the pipes are one bed gap (6 mm) longer, so 1000 mm
 )
 
-# 600 mm long
 design_for_310 = (
-    steam_to_carbon_ratio = 4.5,
+    steam_to_carbon_ratio = 3.55,
     extra_fuel_mass_flow_fraction_over_ideal_SMR_reaction_heat = 3.75,
-    excess_air_ratio = 2.20,
-    reformer_inlet_pressure = 1.55u"bar",
-    catalyst_mass_per_molar_methane_feed = 78.7u"kg/(mol/s)",
-    reformer_gap_to_effective_catalyst_diameter_ratio = 6.2,
+    excess_air_ratio = 2.28,
+    bed_length = 0.744u"m", # 750 mm pipes
 )
 
-# Only used when my_pipes is nothing
-mass_fluxes = (
-    combustor_section_inlet_mass_flux = 3.9u"kg/(m^2*s)",
-    reformer_section_inlet_superficial_mass_flux = 0.7u"kg/(m^2*s)",
-    syngas_return_section_inlet_mass_flux = 0.31u"kg/(m^2*s)",
-)
+my_design = my_steel_type == 304 ? design_for_304 : design_for_310
 
-my_design = merge(my_steel_type == 304 ? design_for_304 : design_for_310, mass_fluxes)
-
-# Replaces any fixed property, for example: my_overrides = (chimney_height = 3.0u"m", syngas_return_wall_thickness = 2.0u"mm")
+# Replaces any fixed property, for example: my_overrides = (chimney_height = 3.0u"m", reformer_inlet_pressure = 1.8u"bar")
 my_overrides = (;)
 
 run_the_monte_carlo = true
 n_monte_carlo_samples = 500
-my_system = merge(system, (n_stations = 200, air_supply = :blower, steel_type = my_steel_type, pipes = my_pipes))
+my_system = merge(system, (n_stations = 200, air_supply = :blower, steel_type = my_steel_type))
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Run

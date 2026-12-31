@@ -2,8 +2,9 @@ Requirements:
 - Probably around 1.0 g/s of steam flow
     - Being adjustable is preferrable
 - 1.5-2.0 bar operating pressure
-- Steam outlet temperature is 500degC
+- Steam should ideally be satured, but if it's not, that's ok
 - I think that's all the specs that are needed
+- Boiling the steam will likely require 3000-4000W
 
 Rough Sizing:
 - From some very rough initial sizing, it's looking like we're going to need 2630 W with no heat loss

@@ -7,10 +7,10 @@ include(joinpath(@__DIR__, "methane_reformer_model.jl"))
 
 using Test
 
-# A fixed methane flow, so the checks keep working when the one in the model file changes
+# A fixed methane flow and steam temperature, so the checks keep working when the ones in the model file change
 # Same for the steel and the pipes
-system = merge(system, (steel_type = 310, pipes = nothing, has_downstream_wgs_reactor = false))
-nominal_properties(; steel_type = 310) = build_properties(merge(fixed_properties, (reformed_methane_mass_flow = 3.5e-4u"kg/s",)), uncertainties, optimized_parameters; steel_type = steel_type)
+system = merge(system, (steel_type = 310, pipes = (syngas_return = "3 10S", reformer = "4 10S", sleeve = "5 10S"), has_downstream_wgs_reactor = false))
+nominal_properties(; steel_type = 310) = build_properties(merge(fixed_properties, (reformed_methane_mass_flow = 3.5e-4u"kg/s", reformer_steam_inlet_temperature = 773.15u"K")), uncertainties, optimized_parameters; steel_type = steel_type)
 
 function atoms(mass_fractions) # mol per kg of gas
     n = NamedTuple(name => mass_fractions[name] / REFORMING_SPECIES_DATA[name].molecular_weight for name in REFORMING_SPECIES_NAMES)
@@ -147,14 +147,18 @@ design.results === nothing && error("the starting design does not solve: $(desig
     end
 
     @testset "Standard pipes end up with exactly their own dimensions" begin
-        pipe_system = merge(system, (pipes = (syngas_return = "3 10S", reformer = "4 10S", sleeve = "5 10S"),))
         p = nominal_properties()
-        stations, geometry = size_reformer!(p, pipe_system)
+        stations, geometry = size_reformer!(p, system)
         @test stations !== nothing
         @test 2000 * p.syngas_return_pipe_outer_radius ≈ 88.9
         @test 2000 * p.reformer_pipe_inner_radius ≈ 114.3 - 2 * 3.05
         @test 2000 * p.reformer_pipe_outer_radius ≈ 114.3
         @test 2000 * p.sleeve_inner_radius ≈ 141.3 - 2 * 3.40
+
+        # The mass fluxes have to carry the whole flow, and the catalyst has to fill the whole ring
+        @test p.reformer_section_inlet_superficial_mass_flux * p.reformer_section_area ≈ p.reformer_mass_flow
+        @test p.total_reactor_length ≈ p.bed_length + p.reformer_gap
+        @test p.catalyst_mass ≈ pi * (p.reformer_pipe_inner_radius^2 - p.syngas_return_pipe_outer_radius^2) * p.total_reactor_length * 1800 * 0.55
 
         # Pipes that can't go inside each other are rejected instead of crashing
         stations, geometry = size_reformer!(nominal_properties(), merge(system, (pipes = (syngas_return = "4 10S", reformer = "4 10S", sleeve = "5 10S"),)))
@@ -179,11 +183,11 @@ design.results === nothing && error("the starting design does not solve: $(desig
         @test pi * (p.syngas_return_pipe_inner_radius^2 - 0.03^2) ≈ p.syngas_return_section_area
 
         # Same pipes with and without: a plug can only bring more heat back
-        pipe_system = merge(system, (pipes = (syngas_return = "3 10S", reformer = "4 10S", sleeve = "5 10S"),))
         without_plug, with_plug = nominal_properties(), nominal_properties()
+        without_plug.syngas_return_plug_diameter = 0.0
         with_plug.syngas_return_plug_diameter = 0.07
         heat_back(d) = sum(station.heat_from_syngas for station in d.stations.reformer)
-        @test heat_back(run_design(with_plug, pipe_system)) > heat_back(run_design(without_plug, pipe_system))
+        @test heat_back(run_design(with_plug, system)) > heat_back(run_design(without_plug, system))
     end
 
     @testset "Downstream WGS reactor ends up at equilibrium" begin
