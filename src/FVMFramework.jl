@@ -111,7 +111,7 @@ export get_cellset_volume, get_facetset_area, get_facetset_area_per_cell
 
 # ---- Main Setup Methods ----
 include("setup/sim_config_base.jl")
-export create_fvm_config, create_fvm_config_from_geo, RegionSetupInfo, PatchSetupInfo, ControllerSetupInfo, SimulationConfigInfo
+export create_fvm_config, create_fvm_config_from_geo, RegionSetupInfo, PatchSetupInfo, SimulationConfigInfo
 
 include("setup/sim_config_ca_merge_handling.jl")
 export merge_region_properties, merge_region_caches
